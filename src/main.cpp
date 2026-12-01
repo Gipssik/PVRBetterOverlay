@@ -27,7 +27,7 @@ void logStartup() {
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     DWORD session = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &session);
-    LOG("==== PimaxDesk %s starting: pid %lu, session %lu, elevated %d", PD_VERSION, GetCurrentProcessId(), session,
+    LOG("==== PVRBetterOverlay %s starting: pid %lu, session %lu, elevated %d", PD_VERSION, GetCurrentProcessId(), session,
         isElevated());
     LOG("exe: %ls", exe);
     LOG("cmdline: %ls", GetCommandLineW());

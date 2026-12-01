@@ -27,17 +27,24 @@ std::wstring appDataDir() {
     if (dir.empty()) {
         dir = L".";
     }
-    dir += L"\\PimaxDesk";
+    // The project used to be called PimaxDesk: take its folder (settings, cover cache) along once.
+    // If the move fails (e.g. a file is open), keep using the old folder rather than starting fresh.
+    const std::wstring legacy = dir + L"\\PimaxDesk";
+    dir += L"\\PVRBetterOverlay";
+    if (GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(legacy.c_str()) != INVALID_FILE_ATTRIBUTES && !MoveFileW(legacy.c_str(), dir.c_str())) {
+        return legacy;
+    }
     CreateDirectoryW(dir.c_str(), nullptr);
     return dir;
 }
 
 void logInit(const std::wstring& dir) {
     std::lock_guard lock(g_mutex);
-    const std::wstring path = dir + L"\\pimaxdesk.log";
+    const std::wstring path = dir + L"\\overlay.log";
     std::error_code ec;
     if (std::filesystem::exists(path, ec) && std::filesystem::file_size(path, ec) > kMaxLogBytes) {
-        std::filesystem::rename(path, dir + L"\\pimaxdesk.prev.log", ec);
+        std::filesystem::rename(path, dir + L"\\overlay.prev.log", ec);
     }
     // Shared so diagnostic runs can log while the overlay is running; each line is flushed.
     g_file = _wfsopen(path.c_str(), L"a", _SH_DENYNO);

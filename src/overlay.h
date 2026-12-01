@@ -61,6 +61,8 @@ private:
     void watchVisibleApp(double now);
     void applyLayoutAdjust(const LayoutAdjust& adjust, float dt, double now);
     void updateIdle(double now, bool mounted);
+    void runDevCommands(double now, const pvrPosef& head);
+    void runDevCommand(const std::string& line, double now, const pvrPosef& head);
     void logStatusChanges(const pvrHmdStatus& status);
     void logButtonChanges(const pvrInputState& input);
     void setVisible(bool visible, const char* reason);
@@ -124,7 +126,9 @@ private:
     bool m_recordMode = false;
     double m_nextDevCheck = 0;
     double m_testRecordStopAt = 0;
-    double m_nextVstDevCheck = 0;
+    bool m_devAwake = false;  // dev command: keep the screen on
+    bool m_devHideControllers = false;
+    bool m_devQuietShot = false;  // last screenshot came from a dev command: don't show its progress
 
     // Passthrough (Pimax "VST"): shown by pi_vst.exe, switched by the runtime.
     bool m_passthroughOn = false;

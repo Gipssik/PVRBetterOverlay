@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Build PimaxDesk, run the tests, copy the exe to bin\ and restart the overlay if installed.
+  Build PVRBetterOverlay, run the tests, copy the exe to bin\ and restart the overlay if installed.
   No admin rights needed: install.ps1 links Pimax's pi_overlay.exe to bin\pi_overlay.exe once.
 #>
 param(
@@ -38,7 +38,7 @@ if (Test-Path -LiteralPath $OurExe) {
 Copy-Item (Join-Path $build "$Config\pi_overlay.exe") $OurExe
 Write-Host "Deployed $OurExe"
 
-$installed = Test-IsPimaxDesk (Join-Path (Get-PimaxRuntimeDir) 'pi_overlay.exe')
+$installed = Test-IsOurOverlay (Join-Path (Get-PimaxRuntimeDir) 'pi_overlay.exe')
 if (-not $installed) {
     Write-Host 'Not installed yet. Run scripts\install.ps1 as administrator to replace the Pimax overlay.'
 } elseif (-not $NoRestart) {

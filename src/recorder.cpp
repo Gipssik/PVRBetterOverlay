@@ -70,7 +70,7 @@ std::wstring Recorder::outputDir() const {
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, KF_FLAG_CREATE, nullptr, &path))) dir = path;
     CoTaskMemFree(path);
     if (dir.empty()) dir = L".";
-    dir += L"\\PimaxDesk";
+    dir += L"\\PVRBetterOverlay";
     CreateDirectoryW(dir.c_str(), nullptr);
     return dir;
 }
@@ -288,12 +288,12 @@ void Screenshotter::capture() {
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, KF_FLAG_CREATE, nullptr, &pictures))) dir = pictures;
     CoTaskMemFree(pictures);
     if (dir.empty()) dir = L".";
-    dir += L"\\PimaxDesk";
+    dir += L"\\PVRBetterOverlay";
     CreateDirectoryW(dir.c_str(), nullptr);
     SYSTEMTIME t;
     GetLocalTime(&t);
     wchar_t name[64];
-    swprintf(name, 64, L"\\PimaxDesk_%04d%02d%02d_%02d%02d%02d.png", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
+    swprintf(name, 64, L"\\PVRBetterOverlay_%04d%02d%02d_%02d%02d%02d.png", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
              t.wSecond);
     const std::wstring path = dir + name;
 
@@ -302,7 +302,7 @@ void Screenshotter::capture() {
         // one frame of the undistorted mirror: both eyes side by side. Crop the right eye out of that.
         wchar_t tempRoot[MAX_PATH] = {};
         GetTempPathW(MAX_PATH, tempRoot);
-        const std::wstring temp = std::wstring(tempRoot) + L"PimaxDesk-shot-" + std::to_wstring(GetTickCount64());
+        const std::wstring temp = std::wstring(tempRoot) + L"PVRBetterOverlay-shot-" + std::to_wstring(GetTickCount64());
         CreateDirectoryW(temp.c_str(), nullptr);
         const std::wstring args = L"mirror undistorted \"" + temp + L"\" 1 --no-analytics";
         LOG("screenshot: PimaxToolkit %ls", args.c_str());

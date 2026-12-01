@@ -1,6 +1,7 @@
 #include "overlay.h"
 
 #include <dxgi1_2.h>
+#include <share.h>
 
 #include <algorithm>
 #include <chrono>
@@ -437,7 +438,7 @@ void Overlay::watchVisibleApp(double now) {
 
 void Overlay::buildPointerVisuals(std::vector<Ribbon>& ribbons, std::vector<Dot>& dots,
                                   std::vector<MeshDraw>& meshes) const {
-    for (int h = 0; h < 2; ++h) {
+    for (int h = 0; h < 2 && !m_devHideControllers; ++h) {
         const HandRay& r = m_pointer.ray(h);
         if (!r.tracked) continue;
 
@@ -653,7 +654,7 @@ void Overlay::toggleRecording() {
 void Overlay::setAudioDefault(bool output, int index) {
     const auto& devices = output ? m_audio.outputs() : m_audio.inputs();
     if (index < 0 || index >= static_cast<int>(devices.size())) return;
-    // Remember what Windows had before PimaxDesk's first change, so it can be put back later.
+    // Remember what Windows had before PVRBetterOverlay's first change, so it can be put back later.
     if (m_settings.audioRestore.empty()) {
         m_settings.audioRestore = m_audio.defaults();
         m_settings.save(m_settingsPath);
@@ -708,7 +709,10 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
                     case PanelElement::Games: openSheet(m_sheet == Sheet::Games ? Sheet::None : Sheet::Games); break;
                     case PanelElement::Theater: setTheater(!m_theater); break;
                     case PanelElement::Passthrough: togglePassthrough(); break;
-                    case PanelElement::Screenshot: m_screenshot.capture(); break;
+                    case PanelElement::Screenshot:
+                        m_devQuietShot = false;
+                        m_screenshot.capture();
+                        break;
                     case PanelElement::Record: toggleRecording(); break;
                     case PanelElement::Calibrate:
                         openSheet(Sheet::None);
@@ -867,7 +871,9 @@ Panel::State Overlay::panelState() const {
             break;
         }
     }
-    if (m_screenshot.busy()) {
+    if (m_devQuietShot) {
+        // A screenshot taken by dev command: draw the toolbar as if nothing were happening.
+    } else if (m_screenshot.busy()) {
         s.shot = ShotUiState::Busy;
     } else {
         bool failed = false;
@@ -981,6 +987,7 @@ void Overlay::updateIdle(double now, bool mounted) {
     IdleSample s;
     s.now = now;
     s.mounted = mounted;
+    s.userInput = m_devAwake;
     if (haveTracking) {
         const auto& head = tracking.HeadPose;
         s.orientationValid = (head.StatusFlags & pvrStatus_OrientationTracked) != 0;
@@ -1010,6 +1017,93 @@ void Overlay::updateIdle(double now, bool mounted) {
             break;
         }
         case IdleMonitor::Action::None: break;
+    }
+}
+
+// Developer commands, for testing and for taking screenshots without wearing the headset. Write one
+// command per line to %LOCALAPPDATA%\PVRBetterOverlay\command.request; the file is consumed when read.
+//   record-test             silent 5 s recording        screenshot          right-eye PNG
+//   sheet games|settings|none                           tab display|headset|audio
+//   theater on|off          show on|off                 passthrough         (toggle)
+//   recenter [full]         awake on|off                (awake keeps the screen from turning off)
+//   controllers on|off      (hide controller models and lasers)
+//   layout <width_m> <distance_m>   (primary screen size and distance, saved like the sliders)
+void Overlay::runDevCommands(double now, const pvrPosef& head) {
+    const std::wstring dir = appDataDir();
+    // Older single-purpose request files still work.
+    for (const auto& [file, command] : {std::pair{L"\\record-test.request", "record-test"},
+                                        std::pair{L"\\vst-test.request", "passthrough"}}) {
+        const std::wstring path = dir + file;
+        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        DeleteFileW(path.c_str());
+        runDevCommand(command, now, head);
+    }
+
+    const std::wstring path = dir + L"\\command.request";
+    FILE* f = _wfsopen(path.c_str(), L"rb", _SH_DENYNO);
+    if (!f) return;
+    std::string text;
+    char buf[512];
+    for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+    fclose(f);
+    DeleteFileW(path.c_str());
+    size_t start = 0;
+    while (start < text.size()) {
+        size_t end = text.find_first_of("\r\n", start);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(start, end - start);
+        start = end + 1;
+        line.erase(0, line.find_first_not_of(" \t"));
+        line.erase(line.find_last_not_of(" \t") + 1);
+        if (!line.empty()) runDevCommand(line, now, head);
+    }
+}
+
+void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef& head) {
+    LOG("dev command: %s", line.c_str());
+    const size_t space = line.find(' ');
+    const std::string cmd = line.substr(0, space);
+    const std::string arg = space == std::string::npos ? "" : line.substr(space + 1);
+    const bool on = arg == "on" || arg == "1";
+    if (cmd == "record-test") {
+        if (m_recorder.state() != Recorder::State::Idle) return;
+        RecorderOptions silent;
+        silent.systemAudio = false;
+        silent.microphone = false;
+        m_recorder.start(silent);
+        m_testRecordStopAt = now + 5.0;
+    } else if (cmd == "screenshot") {
+        m_devQuietShot = true;  // keep "Capturing..." off the toolbar in the picture
+        m_screenshot.capture();
+    } else if (cmd == "controllers") {
+        m_devHideControllers = !on;
+    } else if (cmd == "sheet") {
+        openSheet(arg == "games" ? Sheet::Games : arg == "settings" ? Sheet::Settings : Sheet::None);
+    } else if (cmd == "tab") {
+        m_settingsTab = arg == "headset" ? SettingsTab::Headset : arg == "audio" ? SettingsTab::Audio : SettingsTab::Display;
+        if (m_settingsTab == SettingsTab::Headset) m_games.readHeadsetSettings();
+        if (m_settingsTab == SettingsTab::Audio) m_audio.refresh();
+    } else if (cmd == "theater") {
+        setTheater(on);
+    } else if (cmd == "show") {
+        setVisible(on, "dev command");
+    } else if (cmd == "passthrough") {
+        togglePassthrough();
+    } else if (cmd == "recenter") {
+        recenter(head);
+        // "recenter full" also takes the head's pitch and roll, so the screens face a headset lying
+        // crooked on a desk squarely (for screenshots).
+        if (arg == "full") m_anchor = fromPvr(head);
+    } else if (cmd == "layout") {
+        float width = 0, distance = 0;
+        if (sscanf_s(arg.c_str(), "%f %f", &width, &distance) == 2) {
+            setDistance(distance, now);
+            setPrimaryWidth(width, now);
+        }
+    } else if (cmd == "awake") {
+        m_devAwake = on;
+    } else {
+        LOG("dev command: unknown");
     }
 }
 
@@ -1130,30 +1224,9 @@ int Overlay::run() {
             }
         }
 
-        // Developer self-test: touch %LOCALAPPDATA%\PimaxDesk\record-test.request for a silent 5 s recording.
         if (now >= m_nextDevCheck) {
-            m_nextDevCheck = now + 1.0;
-            const std::wstring request = appDataDir() + L"\\record-test.request";
-            if (GetFileAttributesW(request.c_str()) != INVALID_FILE_ATTRIBUTES &&
-                m_recorder.state() == Recorder::State::Idle) {
-                DeleteFileW(request.c_str());
-                RecorderOptions silent;
-                silent.systemAudio = false;
-                silent.microphone = false;
-                LOG("record self-test: starting silent 5 s recording");
-                m_recorder.start(silent);
-                m_testRecordStopAt = now + 5.0;
-            }
-        }
-        // Developer self-test: touch %LOCALAPPDATA%\PimaxDesk\vst-test.request to toggle passthrough.
-        if (now >= m_nextVstDevCheck) {
-            m_nextVstDevCheck = now + 1.0;
-            const std::wstring request = appDataDir() + L"\\vst-test.request";
-            if (GetFileAttributesW(request.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                DeleteFileW(request.c_str());
-                LOG("passthrough self-test: toggling");
-                togglePassthrough();
-            }
+            m_nextDevCheck = now + 0.5;
+            runDevCommands(now, tracking.HeadPose.ThePose);
         }
         pollPassthrough(now);
 

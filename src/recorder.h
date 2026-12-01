@@ -61,7 +61,7 @@ private:
 bool cropRightEye(const std::wstring& source, const std::wstring& target);
 
 // One-shot screenshots through the same tool: PimaxToolkit mirror undistorted <temp> 1 dumps one
-// side-by-side frame, then cropRightEye saves the right eye to Pictures\PimaxDesk. (This toolkit build has
+// side-by-side frame, then cropRightEye saves the right eye to Pictures\PVRBetterOverlay. (This toolkit build has
 // no "screenshot" command even though Pimax Play's code calls one.)
 class Screenshotter {
 public:

@@ -4,7 +4,7 @@
 
 namespace pd {
 
-// %LOCALAPPDATA%\PimaxDesk (created if missing). Settings and logs live here, not in Pimax's folder.
+// %LOCALAPPDATA%\PVRBetterOverlay (created if missing). Settings and logs live here, not in Pimax's folder.
 std::wstring appDataDir();
 
 void logInit(const std::wstring& dir);

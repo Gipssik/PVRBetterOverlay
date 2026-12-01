@@ -6,7 +6,7 @@
 // profile, 120 by default) without headset motion it sends pvr_setIntConfig("display_blank", 0), and
 // pi_server turns the panels off ("setScreenState: 0") and enters standby a few minutes later. When the
 // headset moves again it sends display_blank = 1. Replacing the overlay without doing this left the
-// screens on forever (the server logs show no display_blank / standby since PimaxDesk was installed).
+// screens on forever (the server logs show no display_blank / standby since PVRBetterOverlay was installed).
 //
 // Like Pimax, this goes by motion, not by the proximity sensor: a headset set down on a desk can keep
 // the sensor covered. Controller buttons and putting the headset on count as activity too.

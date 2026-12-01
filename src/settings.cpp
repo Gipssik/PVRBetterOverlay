@@ -8,7 +8,7 @@
 namespace pd {
 
 namespace {
-constexpr const wchar_t* kSection = L"PimaxDesk";
+constexpr const wchar_t* kSection = L"PVRBetterOverlay";
 
 float readFloat(const std::wstring& path, const wchar_t* key, float fallback, float lo, float hi) {
     wchar_t buf[64] = {};
@@ -53,6 +53,18 @@ const wchar_t* kRestoreKeys[2][3] = {
 }  // namespace
 
 Settings Settings::load(const std::wstring& path) {
+    // Settings written under the project's former name move to the current section.
+    constexpr const wchar_t* kLegacySection = L"PimaxDesk";
+    wchar_t current[8] = {};
+    if (GetPrivateProfileSectionW(kSection, current, 8, path.c_str()) == 0) {
+        std::wstring legacy(32 * 1024, L'\0');
+        const DWORD n = GetPrivateProfileSectionW(kLegacySection, legacy.data(), static_cast<DWORD>(legacy.size()), path.c_str());
+        if (n > 0) {
+            WritePrivateProfileSectionW(kSection, legacy.c_str(), path.c_str());
+            WritePrivateProfileStringW(kLegacySection, nullptr, nullptr, path.c_str());
+        }
+    }
+
     Settings s;
     s.layout.primaryWidthM = readFloat(path, L"primary_width_m", s.layout.primaryWidthM, 0.2f, 8.0f);
     s.layout.distanceM = readFloat(path, L"distance_m", s.layout.distanceM, 0.3f, 6.0f);

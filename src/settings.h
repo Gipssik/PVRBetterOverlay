@@ -7,12 +7,12 @@
 
 namespace pd {
 
-// Persisted in %LOCALAPPDATA%\PimaxDesk\settings.ini. Missing keys fall back to these defaults.
+// Persisted in %LOCALAPPDATA%\PVRBetterOverlay\settings.ini. Missing keys fall back to these defaults.
 struct Settings {
     LayoutParams layout;
     float theaterWidthM = 3.2f;     // theater mode: primary screen only, bigger and farther away
     float theaterDistanceM = 2.4f;
-    // Audio defaults from before PimaxDesk first changed them, for "Restore previous" (empty = nothing to restore).
+    // Audio defaults from before PVRBetterOverlay first changed them, for "Restore previous" (empty = nothing to restore).
     AudioDefaults audioRestore;
     bool srgb = true;              // declare desktop pixels as sRGB to the compositor
     bool environment = true;       // draw our environment behind the screens when no game is running

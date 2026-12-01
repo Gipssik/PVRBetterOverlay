@@ -1,7 +1,14 @@
-# Shared helpers for the PimaxDesk scripts. Dot-source this file.
+# Shared helpers for the PVRBetterOverlay scripts. Dot-source this file.
 
 $script:RepoRoot = Split-Path -Parent $PSScriptRoot
-$script:OurExe = Join-Path $script:RepoRoot 'bin\pi_overlay.exe'
+# A release zip has the exe right next to the scripts; a repo checkout has it in bin\ (deploy.ps1).
+$script:IsRelease = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pi_overlay.exe')
+$script:OurExe = if ($script:IsRelease) { Join-Path $PSScriptRoot 'pi_overlay.exe' } else { Join-Path $script:RepoRoot 'bin\pi_overlay.exe' }
+
+function Wait-IfRequested([bool]$Pause) {
+    # install.cmd / uninstall.cmd run the script in a new elevated window; keep it open to show the result.
+    if ($Pause) { Read-Host 'Press Enter to close' | Out-Null }
+}
 
 function Get-PimaxRuntimeDir {
     $dir = (Get-ItemProperty 'HKLM:\SOFTWARE\Pimax' -ErrorAction SilentlyContinue).RuntimePath
@@ -17,7 +24,7 @@ function Test-Exists([string]$Path) {
     return [bool](Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue)
 }
 
-function Test-IsPimaxDesk([string]$Path) {
+function Test-IsOurOverlay([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     if (-not $item) { return $false }
     if ($item.LinkType -eq 'SymbolicLink') {
@@ -25,7 +32,8 @@ function Test-IsPimaxDesk([string]$Path) {
         if (-not (Test-Path -LiteralPath $target)) { return $true }  # dangling link: only we create these
         $item = Get-Item -LiteralPath $target
     }
-    return $item.VersionInfo.ProductName -eq 'PimaxDesk'
+    # 'PimaxDesk' is this project's former name.
+    return $item.VersionInfo.ProductName -in @('PVRBetterOverlay', 'PimaxDesk')
 }
 
 function Restart-Overlay {
