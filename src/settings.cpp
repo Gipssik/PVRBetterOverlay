@@ -1,0 +1,101 @@
+#include "settings.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cwchar>
+
+namespace pd {
+
+namespace {
+constexpr const wchar_t* kSection = L"PimaxDesk";
+
+float readFloat(const std::wstring& path, const wchar_t* key, float fallback, float lo, float hi) {
+    wchar_t buf[64] = {};
+    GetPrivateProfileStringW(kSection, key, L"", buf, 64, path.c_str());
+    if (buf[0] == 0) {
+        return fallback;
+    }
+    wchar_t* end = nullptr;
+    const float v = std::wcstof(buf, &end);
+    return end == buf ? fallback : std::clamp(v, lo, hi);
+}
+
+bool readBool(const std::wstring& path, const wchar_t* key, bool fallback) {
+    return GetPrivateProfileIntW(kSection, key, fallback ? 1 : 0, path.c_str()) != 0;
+}
+
+void writeFloat(const std::wstring& path, const wchar_t* key, float v) {
+    wchar_t buf[64];
+    swprintf(buf, 64, L"%.3f", v);
+    WritePrivateProfileStringW(kSection, key, buf, path.c_str());
+}
+
+void writeBool(const std::wstring& path, const wchar_t* key, bool v) {
+    WritePrivateProfileStringW(kSection, key, v ? L"1" : L"0", path.c_str());
+}
+
+std::wstring readString(const std::wstring& path, const wchar_t* key) {
+    wchar_t buf[512] = {};
+    GetPrivateProfileStringW(kSection, key, L"", buf, 512, path.c_str());
+    return buf;
+}
+
+void writeString(const std::wstring& path, const wchar_t* key, const std::wstring& v) {
+    // Empty removes the key, so the file only lists a restore target while there is one.
+    WritePrivateProfileStringW(kSection, key, v.empty() ? nullptr : v.c_str(), path.c_str());
+}
+
+const wchar_t* kRestoreKeys[2][3] = {
+    {L"audio_restore_output_console", L"audio_restore_output_multimedia", L"audio_restore_output_communications"},
+    {L"audio_restore_input_console", L"audio_restore_input_multimedia", L"audio_restore_input_communications"},
+};
+}  // namespace
+
+Settings Settings::load(const std::wstring& path) {
+    Settings s;
+    s.layout.primaryWidthM = readFloat(path, L"primary_width_m", s.layout.primaryWidthM, 0.2f, 8.0f);
+    s.layout.distanceM = readFloat(path, L"distance_m", s.layout.distanceM, 0.3f, 6.0f);
+    s.layout.verticalOffsetM = readFloat(path, L"vertical_offset_m", s.layout.verticalOffsetM, -2.0f, 2.0f);
+    s.layout.curved = readBool(path, L"curved", s.layout.curved);
+    s.theaterWidthM = readFloat(path, L"theater_width_m", s.theaterWidthM, 0.5f, 12.0f);
+    s.theaterDistanceM = readFloat(path, L"theater_distance_m", s.theaterDistanceM, 0.5f, 8.0f);
+    for (int r = 0; r < 3; ++r) {
+        s.audioRestore.output[r] = readString(path, kRestoreKeys[0][r]);
+        s.audioRestore.input[r] = readString(path, kRestoreKeys[1][r]);
+    }
+    s.srgb = readBool(path, L"srgb", s.srgb);
+    s.environment = readBool(path, L"environment", s.environment);
+    s.recordFps = static_cast<int>(readFloat(path, L"record_fps", static_cast<float>(s.recordFps), 15, 120));
+    s.recordBitrateMbps =
+        static_cast<int>(readFloat(path, L"record_bitrate_mbps", static_cast<float>(s.recordBitrateMbps), 5, 100));
+    s.recordSystemAudio = readBool(path, L"record_system_audio", s.recordSystemAudio);
+    s.recordMic = readBool(path, L"record_mic", s.recordMic);
+    s.pointerPitchDeg = readFloat(path, L"pointer_pitch_deg", s.pointerPitchDeg, -90.0f, 90.0f);
+    s.pointerSmoothing = readFloat(path, L"pointer_smoothing", s.pointerSmoothing, 0.0f, 0.95f);
+    return s;
+}
+
+void Settings::save(const std::wstring& path) const {
+    writeFloat(path, L"primary_width_m", layout.primaryWidthM);
+    writeFloat(path, L"distance_m", layout.distanceM);
+    writeFloat(path, L"vertical_offset_m", layout.verticalOffsetM);
+    writeBool(path, L"curved", layout.curved);
+    writeFloat(path, L"theater_width_m", theaterWidthM);
+    writeFloat(path, L"theater_distance_m", theaterDistanceM);
+    for (int r = 0; r < 3; ++r) {
+        writeString(path, kRestoreKeys[0][r], audioRestore.output[r]);
+        writeString(path, kRestoreKeys[1][r], audioRestore.input[r]);
+    }
+    writeBool(path, L"srgb", srgb);
+    writeBool(path, L"environment", environment);
+    writeFloat(path, L"record_fps", static_cast<float>(recordFps));
+    writeFloat(path, L"record_bitrate_mbps", static_cast<float>(recordBitrateMbps));
+    writeBool(path, L"record_system_audio", recordSystemAudio);
+    writeBool(path, L"record_mic", recordMic);
+    WritePrivateProfileStringW(kSection, L"floor_below_eyes_m", nullptr, path.c_str());  // retired key
+    writeFloat(path, L"pointer_pitch_deg", pointerPitchDeg);
+    writeFloat(path, L"pointer_smoothing", pointerSmoothing);
+}
+
+}  // namespace pd

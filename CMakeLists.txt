@@ -1,0 +1,53 @@
+cmake_minimum_required(VERSION 3.24)
+project(PimaxDesk VERSION 0.1.0 LANGUAGES CXX RC)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Static CRT: the exe runs from Pimax's Runtime folder, so don't depend on a VC++ redist being present.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+set(PD_COMMON_DEFS NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+set(PD_COMMON_OPTS /W4 /permissive- /EHsc /utf-8 /Zc:__cplusplus /external:W0)
+
+# Pure math/layout code, no Windows or PVR dependencies, so it can be unit tested.
+add_library(pimaxdesk_core STATIC src/layout.cpp src/idle.cpp)
+target_include_directories(pimaxdesk_core PUBLIC src)
+target_compile_options(pimaxdesk_core PRIVATE ${PD_COMMON_OPTS})
+
+add_executable(pimaxdesk WIN32
+    src/main.cpp
+    src/overlay.cpp
+    src/capture.cpp
+    src/eyelayer.cpp
+    src/games.cpp
+    src/gamespanel.cpp
+    src/input.cpp
+    src/models.cpp
+    src/panel.cpp
+    src/recorder.cpp
+    src/settingspanel.cpp
+    src/audio.cpp
+    src/uisurface.cpp
+    src/log.cpp
+    src/settings.cpp
+    src/diagnostics.cpp
+    src/texutil.cpp
+    src/version.rc)
+# pi_server.exe launches "<Runtime>\pi_overlay.exe" and the PVR client treats that process as the overlay,
+# so the binary has to carry that name.
+set_target_properties(pimaxdesk PROPERTIES OUTPUT_NAME pi_overlay)
+target_include_directories(pimaxdesk SYSTEM PRIVATE external/PVR)
+target_compile_definitions(pimaxdesk PRIVATE ${PD_COMMON_DEFS} PD_VERSION="${PROJECT_VERSION}")
+# C4505: PVR_API.h defines every API function as static inline.
+target_compile_options(pimaxdesk PRIVATE ${PD_COMMON_OPTS} /wd4505)
+target_link_libraries(pimaxdesk PRIVATE pimaxdesk_core d3d11 dxgi d3dcompiler d2d1 dwrite windowscodecs urlmon mfplat mfreadwrite mfuuid propsys windowsapp shell32 ole32 advapi32)
+
+enable_testing()
+add_executable(layout_test tests/layout_test.cpp)
+target_link_libraries(layout_test PRIVATE pimaxdesk_core)
+target_compile_options(layout_test PRIVATE ${PD_COMMON_OPTS})
+add_test(NAME layout_test COMMAND layout_test)
+add_executable(idle_test tests/idle_test.cpp)
+target_link_libraries(idle_test PRIVATE pimaxdesk_core)
+target_compile_options(idle_test PRIVATE ${PD_COMMON_OPTS})
+add_test(NAME idle_test COMMAND idle_test)

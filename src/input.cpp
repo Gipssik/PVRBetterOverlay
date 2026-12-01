@@ -1,0 +1,223 @@
+#include "input.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
+namespace pd {
+
+namespace {
+constexpr float kTriggerPress = 0.75f;
+constexpr float kTriggerRelease = 0.35f;
+constexpr float kGripPress = 0.6f;
+constexpr float kStickDeadzone = 0.2f;
+constexpr float kWheelUnitsPerSecond = 1200.0f;  // full deflection = 10 notches/s
+constexpr float kWheelChunk = 30.0f;             // send fractional notches (smooth scroll)
+constexpr float kJumpResetPixels = 250.0f;       // don't smooth across big jumps (e.g. between screens)
+constexpr long kForeignMoveTolerance = 2;        // px; cursor moved by something other than us
+const float kReclaimCos = std::cos(degToRad(4.0f));  // controller must turn this far to take the cursor back
+
+void sendMouse(DWORD flags, int data = 0) {
+    INPUT in{};
+    in.type = INPUT_MOUSE;
+    in.mi.dwFlags = flags;
+    in.mi.mouseData = static_cast<DWORD>(data);
+    SendInput(1, &in, sizeof in);
+}
+
+float applyDeadzone(float v) {
+    if (std::fabs(v) < kStickDeadzone) return 0;
+    return (v - std::copysign(kStickDeadzone, v)) / (1 - kStickDeadzone);
+}
+
+bool gripHeld(const pvrInputState& input, int h) {
+    return input.Grip[h] > kGripPress || (input.HandButtons[h] & pvrButton_Grip) != 0;
+}
+
+Vec3 toVec(const pvrVector3f& v) { return {v.x, v.y, v.z}; }
+Quat toQuat(const pvrQuatf& q) { return {q.x, q.y, q.z, q.w}; }
+}  // namespace
+
+void PointerInput::configure(float pitchDeg, float smoothing) {
+    m_pitchOffset = quatFromAxisAngle({1, 0, 0}, degToRad(pitchDeg));
+    m_smoothing = std::clamp(smoothing, 0.0f, 0.95f);
+}
+
+HandRay PointerInput::castRay(int hand, const pvrTrackingState& tracking, const std::vector<ScreenTarget>& screens,
+                              const std::vector<PanelTarget>& panels) const {
+    HandRay r;
+    const pvrPoseStatef& state = tracking.HandPoses[hand];
+    if ((state.StatusFlags & pvrStatus_OrientationTracked) == 0) {
+        return r;
+    }
+    r.tracked = true;
+    r.origin = toVec(state.ThePose.Position);
+    r.orientation = toQuat(state.ThePose.Orientation);
+    r.dir = rotate(r.orientation * m_pitchOffset, {0, 0, -1});
+
+    float bestT = 1e9f;
+    float t, u, v;
+    for (const auto& s : screens) {
+        if (!rayQuad(r.origin, r.dir, s.pose, s.widthM, s.heightM, t, u, v)) continue;
+        if (t >= bestT || u < 0 || u > 1 || v < 0 || v > 1) continue;
+        bestT = t;
+        r.hit = true;
+        r.point = r.origin + r.dir * t;
+        r.pixelX = std::min(s.rect.left + u * s.rect.width(), static_cast<float>(s.rect.right - 1));
+        r.pixelY = std::min(s.rect.top + v * s.rect.height(), static_cast<float>(s.rect.bottom - 1));
+    }
+    // Panels sit in front of the screens and win whenever the ray reaches them first.
+    for (const auto& panel : panels) {
+        if (!panel.enabled || !rayQuad(r.origin, r.dir, panel.pose, panel.widthM, panel.heightM, t, u, v)) continue;
+        if (t >= bestT || u < 0 || u > 1 || v < 0 || v > 1) continue;
+        bestT = t;
+        r.hit = false;
+        r.onPanel = true;
+        r.panelId = panel.id;
+        r.point = r.origin + r.dir * t;
+        r.panelU = u;
+        r.panelV = v;
+    }
+    return r;
+}
+
+void PointerInput::updateOwnership(const HandRay& active, bool clickPressed) {
+    // Did the physical mouse (or anything else) move the cursor since we last placed it?
+    if (m_ownsCursor && m_lastSet.x != LONG_MIN) {
+        POINT cur{};
+        if (GetCursorPos(&cur) &&
+            (std::labs(cur.x - m_lastSet.x) > kForeignMoveTolerance || std::labs(cur.y - m_lastSet.y) > kForeignMoveTolerance)) {
+            m_ownsCursor = false;
+            m_haveIdleDir = false;
+        }
+    }
+    if (m_ownsCursor || !active.tracked) return;
+
+    if (!m_haveIdleDir) {
+        m_idleDir = active.dir;
+        m_haveIdleDir = true;
+    }
+    if ((clickPressed && active.hit) || dot(active.dir, m_idleDir) < kReclaimCos) {
+        m_ownsCursor = true;
+        m_haveSmoothed = false;
+    }
+}
+
+LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInputState& input,
+                                  const std::vector<ScreenTarget>& screens, const std::vector<PanelTarget>& panels,
+                                  float dt, const std::function<void(int hand)>& haptic) {
+    LayoutAdjust adjust;
+
+    bool triggerPressed[2], triggerReleased[2];
+    for (int h = 0; h < 2; ++h) {
+        m_rays[h] = castRay(h, tracking, screens, panels);
+
+        const bool held = m_triggerHeld[h] ? input.Trigger[h] > kTriggerRelease : input.Trigger[h] > kTriggerPress;
+        triggerPressed[h] = held && !m_triggerHeld[h];
+        triggerReleased[h] = !held && m_triggerHeld[h];
+        m_triggerHeld[h] = held;
+        if (triggerPressed[h] && h != m_activeHand && !m_leftDown) {
+            m_activeHand = h;
+            m_haveSmoothed = false;
+            m_haveIdleDir = false;
+        }
+
+        // Grip + stick on either hand adjusts the whole layout.
+        if (gripHeld(input, h)) {
+            adjust.scaleRate += applyDeadzone(input.JoyStick[h].y);
+            adjust.distanceRate += applyDeadzone(input.JoyStick[h].x);
+        }
+    }
+
+    const int h = m_activeHand;
+    const HandRay& ray = m_rays[h];
+    const bool secondary = (input.HandButtons[h] & pvrButton_B) != 0;
+    const bool secondaryPressed = secondary && !m_secondaryHeld[h];
+    // Clicking with the controller takes the cursor back first, so clicks land where the laser points.
+    updateOwnership(ray, triggerPressed[h] || secondaryPressed);
+
+    if (m_ownsCursor && ray.hit) {
+        const float jump = std::hypot(ray.pixelX - m_smoothX, ray.pixelY - m_smoothY);
+        if (!m_haveSmoothed || jump > kJumpResetPixels) {
+            m_smoothX = ray.pixelX;
+            m_smoothY = ray.pixelY;
+            m_haveSmoothed = true;
+        } else {
+            const float a = 1.0f - m_smoothing;
+            m_smoothX += (ray.pixelX - m_smoothX) * a;
+            m_smoothY += (ray.pixelY - m_smoothY) * a;
+        }
+        const POINT pt{std::lround(m_smoothX), std::lround(m_smoothY)};
+        if (pt.x != m_lastSet.x || pt.y != m_lastSet.y) {
+            SetCursorPos(pt.x, pt.y);
+            m_lastSet = pt;
+        }
+    }
+
+    if (triggerPressed[h] && ray.hit && !m_leftDown) {
+        sendMouse(MOUSEEVENTF_LEFTDOWN);
+        m_leftDown = true;
+        haptic(h);
+    } else if (triggerReleased[h] && m_leftDown) {
+        sendMouse(MOUSEEVENTF_LEFTUP);
+        m_leftDown = false;
+    }
+
+    if (secondaryPressed && ray.hit && !m_rightDown) {
+        sendMouse(MOUSEEVENTF_RIGHTDOWN);
+        m_rightDown = true;
+        haptic(h);
+    } else if (!secondary && m_rightDown) {
+        sendMouse(MOUSEEVENTF_RIGHTUP);
+        m_rightDown = false;
+    }
+    m_secondaryHeld[h] = secondary;
+
+    // Stick scrolls, unless grip is turning it into a layout control.
+    if (!gripHeld(input, h) && ray.hit) {
+        m_wheelAccum += applyDeadzone(input.JoyStick[h].y) * kWheelUnitsPerSecond * dt;
+        m_hwheelAccum += applyDeadzone(input.JoyStick[h].x) * kWheelUnitsPerSecond * dt;
+        if (std::fabs(m_wheelAccum) >= kWheelChunk) {
+            const int amount = static_cast<int>(m_wheelAccum);
+            sendMouse(MOUSEEVENTF_WHEEL, amount);
+            m_wheelAccum -= static_cast<float>(amount);
+        }
+        if (std::fabs(m_hwheelAccum) >= kWheelChunk) {
+            const int amount = static_cast<int>(m_hwheelAccum);
+            sendMouse(MOUSEEVENTF_HWHEEL, amount);
+            m_hwheelAccum -= static_cast<float>(amount);
+        }
+    } else {
+        m_wheelAccum = m_hwheelAccum = 0;
+    }
+
+    for (int i = 0; i < 2; ++i) {
+        m_rays[i].active = i == h;
+        m_rays[i].ownsCursor = i == h && m_ownsCursor;
+        m_rays[i].pressed = m_triggerHeld[i];
+        m_rays[i].triggerPressed = triggerPressed[i];
+        m_rays[i].triggerReleased = triggerReleased[i];
+    }
+
+    adjust.scaleRate = std::clamp(adjust.scaleRate, -1.0f, 1.0f);
+    adjust.distanceRate = std::clamp(adjust.distanceRate, -1.0f, 1.0f);
+    return adjust;
+}
+
+void PointerInput::releaseAll() {
+    if (m_leftDown) {
+        sendMouse(MOUSEEVENTF_LEFTUP);
+        m_leftDown = false;
+    }
+    if (m_rightDown) {
+        sendMouse(MOUSEEVENTF_RIGHTUP);
+        m_rightDown = false;
+    }
+    m_ownsCursor = false;
+    m_haveIdleDir = false;
+    m_haveSmoothed = false;
+    m_wheelAccum = m_hwheelAccum = 0;
+    m_rays[0] = m_rays[1] = HandRay{};
+}
+
+}  // namespace pd

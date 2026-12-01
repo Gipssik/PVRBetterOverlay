@@ -1,0 +1,78 @@
+#include <windows.h>
+#include <shellapi.h>
+
+#include <exception>
+#include <string>
+
+#include <winrt/base.h>
+
+#include "diagnostics.h"
+#include "log.h"
+#include "overlay.h"
+#include "recorder.h"
+
+namespace {
+bool isElevated() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    TOKEN_ELEVATION elevation{};
+    DWORD size = 0;
+    const bool ok = GetTokenInformation(token, TokenElevation, &elevation, sizeof elevation, &size) != 0;
+    CloseHandle(token);
+    return ok && elevation.TokenIsElevated != 0;
+}
+
+void logStartup() {
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    DWORD session = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    LOG("==== PimaxDesk %s starting: pid %lu, session %lu, elevated %d", PD_VERSION, GetCurrentProcessId(), session,
+        isElevated());
+    LOG("exe: %ls", exe);
+    LOG("cmdline: %ls", GetCommandLineW());
+}
+}  // namespace
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    // Physical pixels everywhere, so monitor rects, capture sizes and SetCursorPos all agree.
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    pd::logInit(pd::appDataDir());
+    logStartup();
+
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    std::wstring mode = argc > 1 ? argv[1] : L"";
+    std::wstring arg = argc > 2 ? argv[2] : pd::appDataDir();
+    std::wstring arg2 = argc > 3 ? argv[3] : pd::appDataDir();
+    LocalFree(argv);
+
+    try {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        if (mode == L"--test-capture") return pd::runCaptureTest(arg);
+        if (mode == L"--probe") return pd::runProbe();
+        if (mode == L"--preview-environment") return pd::runEnvironmentPreview(arg);
+        if (mode == L"--preview-panel") return pd::runPanelPreview(arg);
+        if (mode == L"--preview-controllers") return pd::runControllerPreview(arg);
+        if (mode == L"--crop-eye") return pd::cropRightEye(arg, arg2) ? 0 : 1;
+        if (mode == L"--games") return pd::runGamesList(arg);
+        if (mode == L"--extract-frames") return pd::runExtractFrames(arg, arg2);
+        if (!mode.empty()) {
+            // Never fall through to overlay mode by accident: a second overlay would connect to the runtime.
+            LOG("unknown option %ls, exiting", mode.c_str());
+            return 64;
+        }
+
+        pd::Overlay overlay;
+        if (!overlay.initialize()) {
+            LOG("initialization failed, exiting (pi_server will restart us)");
+            return 1;
+        }
+        return overlay.run();
+    } catch (const winrt::hresult_error& e) {
+        LOG("fatal: 0x%08lx %ls", static_cast<unsigned long>(e.code()), e.message().c_str());
+    } catch (const std::exception& e) {
+        LOG("fatal: %s", e.what());
+    }
+    return 2;
+}

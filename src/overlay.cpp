@@ -1,0 +1,1294 @@
+#include "overlay.h"
+
+#include <dxgi1_2.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <thread>
+
+#include "log.h"
+
+namespace pd {
+
+namespace {
+constexpr double kLongPressSeconds = 0.7;  // hold home = recenter (like Pimax)
+constexpr double kTopologyCheckSeconds = 2.0;
+constexpr double kVisibleAppCheckSeconds = 0.5;
+constexpr double kSettingsSaveDelay = 1.0;
+constexpr int kInitRetrySeconds = 120;
+constexpr float kEyeLayerDensity = 0.6f;
+constexpr float kEnvLayerDensity = 0.5f;
+constexpr float kContentLayerDensity = 1.0f;  // screens carry text: full resolution while recording
+constexpr float kMaxWidthPerDistance = 2.4f;  // keeps the primary screen under ~140 degrees wide
+constexpr float kMinPrimaryWidthM = 0.4f;
+constexpr int kToolbarId = 0;
+constexpr int kSheetId = 1;
+constexpr float kMinDistanceM = 0.5f, kMaxDistanceM = 4.0f;
+constexpr float kMinQuality = 0.5f, kMaxQuality = 1.5f;  // render quality slider (pixels per display pixel)
+constexpr double kIdleSampleSeconds = 0.1;
+constexpr double kIdleConfigReadSeconds = 10.0;  // picks up Pimax Play changes to the timeout
+constexpr int kDefaultScreenOffSeconds = 120;     // Pimax's default screen_off_timeout_second
+
+pvrPosef toPvr(const Pose& p) {
+    pvrPosef out{};
+    out.Orientation = {p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w};
+    out.Position = {p.position.x, p.position.y, p.position.z};
+    return out;
+}
+
+Pose fromPvr(const pvrPosef& p) {
+    return {{p.Orientation.x, p.Orientation.y, p.Orientation.z, p.Orientation.w},
+            {p.Position.x, p.Position.y, p.Position.z}};
+}
+
+// Rate-limits repeated errors from the frame loop so a persistent failure doesn't flood the log.
+bool shouldLog(int& counter) { return ++counter <= 5 || counter % 900 == 0; }
+}  // namespace
+
+Overlay::Overlay() {
+    m_settingsPath = appDataDir() + L"\\settings.ini";
+    m_settings = Settings::load(m_settingsPath);
+    m_settings.save(m_settingsPath);  // write defaults so the file is discoverable and editable
+    m_pointer.configure(m_settings.pointerPitchDeg, m_settings.pointerSmoothing);
+}
+
+Overlay::~Overlay() {
+    m_pointer.releaseAll();
+    if (m_roomSetupProcess) CloseHandle(m_roomSetupProcess);
+    m_eyeLayer.shutdown();
+    m_envLayer.shutdown();
+    m_contentLayer.shutdown();
+    m_panel.shutdown();
+    m_gamesPanel.shutdown();
+    m_settingsPanel.shutdown();
+    destroyScreens();
+    if (m_session) pvr_destroySession(m_session);
+    if (m_env) pvr_shutdown(m_env);
+}
+
+bool Overlay::initialize() {
+    pvrResult r = pvr_failed;
+    for (int attempt = 0; attempt < kInitRetrySeconds; ++attempt) {
+        r = pvr_initialise(&m_env);
+        if (r == pvr_success) break;
+        if (attempt < 3 || attempt % 10 == 0) LOG("pvr_initialise failed (%d), retrying", r);
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    if (r != pvr_success) return false;
+    LOG("PVR client version %s", pvr_getVersionString(m_env));
+
+    for (int attempt = 0; attempt < kInitRetrySeconds; ++attempt) {
+        r = pvr_createSession(m_env, &m_session);
+        if (r == pvr_success) break;
+        if (attempt < 3 || attempt % 10 == 0) LOG("pvr_createSession failed (%d), retrying", r);
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    if (r != pvr_success) return false;
+
+    pvrHmdInfo hmd{};
+    if (pvr_getHmdInfo(m_session, &hmd) == pvr_success) {
+        LOG("HMD: %s (%s) %dx%d fw %d.%d", hmd.ProductName, hmd.Manufacturer, hmd.Resolution.w, hmd.Resolution.h,
+            hmd.FirmwareMajor, hmd.FirmwareMinor);
+    }
+
+    // The runtime doesn't report display_blank back (reads -1), so after a restart while the screen was
+    // off (deploy, crash) nothing would ever switch it on again. Start from a known state: on. The idle
+    // timer turns it off again if the headset isn't moving.
+    LOG("idle: display_blank=1 at startup -> %d", pvr_setIntConfig(m_session, "display_blank", 1));
+
+    if (!createDevice()) return false;
+    rebuildScreens(enumerateMonitors());
+    // Lasers are thin and soft-edged, so a reduced eye-buffer resolution is plenty.
+    m_eyeLayerOk = m_eyeLayer.initialize(m_env, m_session, m_device.get(), m_context.get(), kEyeLayerDensity, "pointer");
+    if (!m_eyeLayerOk) LOG("pointer layer unavailable; continuing without lasers");
+    for (int h = 0; h < 2; ++h) m_controllers[h] = loadControllerModel(m_device.get(), m_context.get(), h);
+    // The environment is smooth gradients, so it can be rendered at an even lower density.
+    m_envLayerOk = m_envLayer.initialize(m_env, m_session, m_device.get(), m_context.get(), kEnvLayerDensity, "environment");
+    if (!m_envLayerOk) LOG("environment layer unavailable; Pimax's background will show instead");
+    try {
+        m_panelOk = m_panel.initialize(m_session, m_device.get(), m_context.get());
+        m_gamesPanelOk = m_gamesPanel.initialize(m_session, m_device.get(), m_context.get());
+        m_settingsPanelOk = m_settingsPanel.initialize(m_session, m_device.get(), m_context.get());
+    } catch (const winrt::hresult_error& e) {
+        LOG("panel init failed 0x%08lx", static_cast<unsigned long>(e.code()));
+    }
+    return true;
+}
+
+bool Overlay::createDevice() {
+    // The swapchains must live on the GPU driving the headset.
+    pvrDisplayInfo display{};
+    LUID luid{};
+    const bool haveLuid = pvr_getEyeDisplayInfo(m_session, pvrEye_Left, &display) == pvr_success;
+    if (haveLuid) std::memcpy(&luid, display.luid.Reserved, sizeof luid);
+
+    winrt::com_ptr<IDXGIFactory1> factory;
+    winrt::check_hresult(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
+    winrt::com_ptr<IDXGIAdapter1> adapter;
+    for (UINT i = 0; haveLuid; ++i) {
+        winrt::com_ptr<IDXGIAdapter1> candidate;
+        if (factory->EnumAdapters1(i, candidate.put()) == DXGI_ERROR_NOT_FOUND) break;
+        DXGI_ADAPTER_DESC1 desc{};
+        candidate->GetDesc1(&desc);
+        if (desc.AdapterLuid.LowPart == luid.LowPart && desc.AdapterLuid.HighPart == luid.HighPart) {
+            adapter = candidate;
+            LOG("using headset adapter: %ls", desc.Description);
+            break;
+        }
+    }
+    if (!adapter) LOG("headset adapter not found by LUID, using default adapter");
+
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    const HRESULT hr = D3D11CreateDevice(adapter.get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+                                         nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels),
+                                         D3D11_SDK_VERSION, m_device.put(), nullptr, m_context.put());
+    if (FAILED(hr)) {
+        LOG("D3D11CreateDevice failed 0x%08lx", hr);
+        return false;
+    }
+    // Capture frames arrive on a thread pool (free-threaded frame pool).
+    m_device.as<ID3D11Multithread>()->SetMultithreadProtected(TRUE);
+    m_winrtDevice = makeWinrtDevice(m_device.get());
+    return true;
+}
+
+void Overlay::destroyScreens() {
+    for (auto& s : m_screens) {
+        s.capture.reset();
+        s.buffers.clear();
+        if (s.chain) pvr_destroyTextureSwapChain(m_session, s.chain);
+    }
+    m_screens.clear();
+}
+
+void Overlay::rebuildScreens(std::vector<MonitorInfo> monitors) {
+    destroyScreens();
+    LOG("building %zu screen(s)", monitors.size());
+    for (auto& m : monitors) {
+        Screen s;
+        s.info = m;
+        s.width = m.rect.width();
+        s.height = m.rect.height();
+        LOG("  %ls  %ldx%ld at (%ld,%ld)%s", m.device.c_str(), m.rect.width(), m.rect.height(), m.rect.left, m.rect.top,
+            m.rect.primary ? "  [primary]" : "");
+
+        pvrTextureSwapChainDesc desc{};
+        desc.Type = pvrTexture_2D;
+        desc.Format = m_settings.srgb ? PVR_FORMAT_B8G8R8A8_UNORM_SRGB : PVR_FORMAT_B8G8R8A8_UNORM;
+        desc.ArraySize = 1;
+        desc.Width = s.width;
+        desc.Height = s.height;
+        desc.MipLevels = 1;
+        desc.SampleCount = 1;
+        desc.StaticImage = pvrFalse;
+        desc.MiscFlags = pvrTextureMisc_DX_Typeless;  // lets us CopyResource from the UNORM capture texture
+        desc.BindFlags = pvrTextureBind_None;
+        pvrResult r = pvr_createTextureSwapChainDX(m_session, m_device.get(), &desc, &s.chain);
+        if (r != pvr_success) {
+            LOG("  swapchain creation failed (%d), skipping this monitor", r);
+            continue;
+        }
+        int length = 0;
+        pvr_getTextureSwapChainLength(m_session, s.chain, &length);
+        for (int i = 0; i < length; ++i) {
+            winrt::com_ptr<ID3D11Texture2D> tex;
+            pvr_getTextureSwapChainBufferDX(m_session, s.chain, i, IID_PPV_ARGS(tex.put()));
+            s.buffers.push_back(tex);
+        }
+
+        try {
+            s.capture = std::make_unique<MonitorCapture>(m_winrtDevice, m);
+        } catch (const winrt::hresult_error& e) {
+            LOG("  capture failed 0x%08lx: %ls", static_cast<unsigned long>(e.code()), e.message().c_str());
+            pvr_destroyTextureSwapChain(m_session, s.chain);
+            continue;
+        }
+        m_screens.push_back(std::move(s));
+    }
+}
+
+bool Overlay::monitorsChanged(const std::vector<MonitorInfo>& now) const {
+    if (now.size() != m_screens.size()) return true;
+    for (size_t i = 0; i < now.size(); ++i) {
+        if (!(now[i].rect == m_screens[i].info.rect) || now[i].device != m_screens[i].info.device) return true;
+    }
+    return false;
+}
+
+void Overlay::copyFreshFrames() {
+    for (auto& s : m_screens) {
+        winrt::com_ptr<ID3D11Texture2D> src;
+        SIZE content{};
+        if (!s.capture->takeFresh(src, content)) continue;
+
+        int index = 0;
+        if (pvr_getTextureSwapChainCurrentIndex(m_session, s.chain, &index) != pvr_success ||
+            index < 0 || index >= static_cast<int>(s.buffers.size())) {
+            continue;
+        }
+        const D3D11_BOX box{0, 0, 0, static_cast<UINT>(std::min<LONG>(content.cx, s.width)),
+                            static_cast<UINT>(std::min<LONG>(content.cy, s.height)), 1};
+        m_context->CopySubresourceRegion(s.buffers[index].get(), 0, 0, 0, 0, src.get(), 0, &box);
+        pvr_commitTextureSwapChain(m_session, s.chain);
+        s.hasImage = true;
+        s.lastIndex = index;
+        s.mipDirty = true;
+    }
+}
+
+void Overlay::updateMipCopies() {
+    for (auto& s : m_screens) {
+        if (!s.hasImage || !s.mipDirty || s.lastIndex < 0) continue;
+        if (!s.mipTex) {
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width = s.width;
+            td.Height = s.height;
+            td.MipLevels = 0;  // full chain: screens are minified a lot in the eye buffer
+            td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            td.SampleDesc.Count = 1;
+            td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+            if (FAILED(m_device->CreateTexture2D(&td, nullptr, s.mipTex.put())) ||
+                FAILED(m_device->CreateShaderResourceView(s.mipTex.get(), nullptr, s.mipSrv.put()))) {
+                LOG("record mode: cannot create screen texture for %ls", s.info.device.c_str());
+                s.mipTex = nullptr;
+                s.mipSrv = nullptr;
+                continue;
+            }
+        }
+        // The swapchain buffers are typeless BGRA, the same format family, so a direct copy works.
+        m_context->CopySubresourceRegion(s.mipTex.get(), 0, 0, 0, 0, s.buffers[s.lastIndex].get(), 0, nullptr);
+        m_context->GenerateMips(s.mipSrv.get());
+        s.mipDirty = false;
+    }
+}
+
+bool Overlay::ensureContentLayer() {
+    if (!m_contentLayerTried) {
+        // Created on first use: full-resolution stereo buffers are big and most sessions never record.
+        m_contentLayerTried = true;
+        m_contentLayerOk =
+            m_contentLayer.initialize(m_env, m_session, m_device.get(), m_context.get(), kContentLayerDensity, "content");
+        if (!m_contentLayerOk) LOG("content layer unavailable; recordings will show Pimax's quad misplacement");
+    }
+    return m_contentLayerOk;
+}
+
+void Overlay::recenter(const pvrPosef& head) {
+    const Pose h = fromPvr(head);
+    m_anchor.orientation = quatFromYaw(yawOf(h.orientation));  // keep screens upright
+    m_anchor.position = h.position;
+    m_anchorValid = true;
+    LOG("recentered at (%.2f, %.2f, %.2f) yaw %.1f deg", h.position.x, h.position.y, h.position.z,
+        yawOf(h.orientation) * 180.0f / kPi);
+}
+
+void Overlay::setVisible(bool visible, const char* reason) {
+    if (m_visible == visible) return;
+    m_visible = visible;
+    if (!visible) m_pointer.releaseAll();
+    LOG("screens %s (%s)", visible ? "shown" : "hidden", reason);
+    // The frame loop notices if this changes what the runtime should composite and publishes it.
+}
+
+// The environment steps aside for passthrough so the camera view shows behind the screens.
+bool Overlay::wantEnvironment() const {
+    return m_settings.environment && m_envLayerOk && m_otherAppPid == 0 && !m_passthroughOn;
+}
+
+void Overlay::pollPassthrough(double now) {
+    if (now < m_nextPassthroughPoll) return;
+    m_nextPassthroughPoll = now + 0.5;
+    const int support = pvr_getIntConfig(m_session, "support_vst", -1);
+    const int show = pvr_getIntConfig(m_session, "show_vst", -1);
+    const int layer = pvr_getIntConfig(m_session, "vst_layer_exist", -1);
+    if (support != m_vstSupport || show != m_vstShow || layer != m_vstLayer) {
+        LOG("passthrough: support_vst=%d show_vst=%d vst_layer_exist=%d", support, show, layer);
+        m_vstSupport = support;
+        m_vstShow = show;
+        m_vstLayer = layer;
+    }
+    // Prefer the runtime's own state; fall back to what we last asked for if it can't be read.
+    if (show >= 0) {
+        m_passthroughOn = show == 1;
+    } else if (layer >= 0) {
+        m_passthroughOn = layer == 1;
+    }
+}
+
+void Overlay::launchRoomSetup() {
+    // Pimax's room/boundary/floor setup app, launched exactly like Pimax Play's "VST Room Setup".
+    // Its first screen offers Quick mode (posture, size, touch the floor: the same flow as Pimax overlay's
+    // built-in "Quick room setting") and Custom mode (draw the boundary).
+    // It runs as a VR app, so the overlay steps aside while it's open and comes back when it exits.
+    if (m_roomSetupProcess) {
+        if (WaitForSingleObject(m_roomSetupProcess, 0) == WAIT_TIMEOUT) {
+            LOG("room setup: already running");
+            return;
+        }
+        CloseHandle(m_roomSetupProcess);
+        m_roomSetupProcess = nullptr;
+    }
+    wchar_t installDir[MAX_PATH] = L"C:\\Program Files\\Pimax";
+    DWORD size = sizeof installDir;
+    RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Pimax", L"InstallPath", RRF_RT_REG_SZ, nullptr, installDir, &size);
+    const std::wstring dir = std::wstring(installDir) + L"\\PVRGuardian";
+    const std::wstring exe = dir + L"\\PVRGuardian.exe";
+    std::wstring cmd = L"\"" + exe +
+                       L"\" -screen-fullscreen 0 -screen-height 800 -screen-width 600 -hideWindow -silent-crashes";
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) {
+        LOG("room setup: cannot start %ls (error %lu)", exe.c_str(), GetLastError());
+        return;
+    }
+    CloseHandle(pi.hThread);
+    m_roomSetupProcess = pi.hProcess;
+    LOG("room setup: started PVRGuardian (pid %lu)", pi.dwProcessId);
+}
+
+void Overlay::togglePassthrough() {
+    // Same command Pimax's overlay sends. Alternate the value: the client drops repeated identical values.
+    m_vstToggleValue = 1 - m_vstToggleValue;
+    const pvrResult r = pvr_setIntConfig(m_session, "toggle_vst", m_vstToggleValue);
+    m_passthroughOn = !m_passthroughOn;  // optimistic; pollPassthrough corrects it from the runtime
+    m_nextPassthroughPoll = 0;
+    LOG("passthrough: toggle_vst=%d -> %d (now %s)", m_vstToggleValue, r, m_passthroughOn ? "on" : "off");
+}
+
+// Whether the runtime should composite our layers at all: while the screens are shown, and also while
+// they're hidden but no game is running, so our environment (or the passthrough view) replaces Pimax's
+// space background.
+bool Overlay::wantComposited() const { return m_visible || wantEnvironment() || wantPassthroughLayer(); }
+
+// pi_vst.exe only draws the camera view while some client submits a VST layer (the runtime reports it as
+// vst_layer_exist); Pimax's overlay does that, so we do too. Not over a game: that's the game's view.
+bool Overlay::wantPassthroughLayer() const { return m_passthroughOn && m_otherAppPid == 0; }
+
+void Overlay::publishVisibility(bool force) {
+    // pi_server only composites the overlay process's layers while "show_overlay" is set; Pimax's own
+    // overlay toggles it the same way. Repeating the same value is ignored, and the runtime resets it
+    // behind our back (e.g. when the headset is put on), so `force` sends the opposite value first.
+    const int want = wantComposited() ? 1 : 0;
+    if (force) pvr_setIntConfig(m_session, "show_overlay", 1 - want);
+    const pvrResult r = pvr_setIntConfig(m_session, "show_overlay", want);
+    m_publishedComposited = want;
+    LOG("set show_overlay=%d%s -> %d", want, force ? " (forced)" : "", r);
+}
+
+void Overlay::handleSystemButton(const pvrInputState& input, const pvrTrackingState& tracking, double now) {
+    for (int h = 0; h < 2; ++h) {
+        const bool down = (input.HandButtons[h] & pvrButton_System) != 0;
+        if (down && !m_systemDown[h]) {
+            m_systemDownAt[h] = now;
+            m_systemLongFired[h] = false;
+        }
+        if (down && !m_systemLongFired[h] && now - m_systemDownAt[h] >= kLongPressSeconds) {
+            m_systemLongFired[h] = true;
+            recenter(tracking.HeadPose.ThePose);
+            setVisible(true, "home held");
+        }
+        if (!down && m_systemDown[h] && !m_systemLongFired[h]) {
+            setVisible(!m_visible, "home pressed");
+        }
+        m_systemDown[h] = down;
+    }
+}
+
+void Overlay::watchVisibleApp(double now) {
+    if (now < m_nextVisibleCheck) return;
+    m_nextVisibleCheck = now + kVisibleAppCheckSeconds;
+
+    // Two signals for "a game is running"; until both are confirmed against a real game, trust either.
+    const uint32_t self = GetCurrentProcessId();
+    pvrPerfStats stats{};
+    const uint32_t visiblePid = pvr_getPerfStats(m_session, &stats) == pvr_success ? stats.VisibleProcessId : 0;
+    const int activePid = pvr_getIntConfig(m_session, "active_client_pid", -1);
+    if (visiblePid != m_visiblePid || activePid != m_activeClientPid) {
+        LOG("visible pid %u -> %u, active_client_pid %d -> %d (self %u)", m_visiblePid, visiblePid, m_activeClientPid,
+            activePid, self);
+        m_visiblePid = visiblePid;
+        m_activeClientPid = activePid;
+    }
+
+    uint32_t other = 0;
+    if (visiblePid != 0 && visiblePid != self) other = visiblePid;
+    if (activePid > 0 && static_cast<uint32_t>(activePid) != self) other = static_cast<uint32_t>(activePid);
+    if (other == m_otherAppPid) return;
+
+    LOG("foreground app: %u -> %u", m_otherAppPid, other);
+    const bool gameStarted = m_otherAppPid == 0 && other != 0;
+    const bool gameExited = m_otherAppPid != 0 && other == 0;
+    m_otherAppPid = other;
+    if (gameStarted) {
+        // Get out of the way (the runtime hides the overlay anyway; keep our state in sync so the
+        // next home press shows it instead of needing two presses).
+        setVisible(false, "app started");
+    } else if (gameExited) {
+        // Bring the desktop back, like Pimax's overlay does. Force it: the runtime may have reset it.
+        setVisible(true, "app exited");
+        publishVisibility(true);
+    }
+}
+
+void Overlay::buildPointerVisuals(std::vector<Ribbon>& ribbons, std::vector<Dot>& dots,
+                                  std::vector<MeshDraw>& meshes) const {
+    for (int h = 0; h < 2; ++h) {
+        const HandRay& r = m_pointer.ray(h);
+        if (!r.tracked) continue;
+
+        // The real controller model (from Pimax's SteamVR driver), placed like OpenXR games place it.
+        const Pose hand{r.orientation, r.origin};
+        const ControllerModel& model = m_controllers[h];
+        if (model.mesh.valid()) meshes.push_back({&model.mesh, compose(hand, model.handToModel)});
+
+        // Bright: the hand driving the cursor. Dim: the other hand, or while the mouse has the cursor.
+        // On the panel every hand is "driving" it, so show it bright there too.
+        const bool driving = (r.active && r.ownsCursor) || r.onPanel;
+        Color tip = driving ? Color{0.95f, 0.97f, 1.0f, 0.85f} : Color{0.8f, 0.85f, 0.9f, 0.4f};
+        if (r.pressed) tip = {0.45f, 0.75f, 1.0f, 0.95f};
+
+        // Start at the controller's tip (its aim point) when the model is drawn, so the laser leaves the model.
+        const Vec3 start = model.mesh.valid() ? compose(hand, model.handToAim).position : r.origin + r.dir * 0.03f;
+        Ribbon laser;
+        laser.widthM = driving ? 0.004f : 0.003f;
+        if (r.hit || r.onPanel) {
+            laser.a = start;
+            laser.b = r.point;
+            laser.colorA = {tip.r, tip.g, tip.b, tip.a * 0.15f};
+            laser.colorB = tip;
+            const float distance = length(r.point - r.origin);
+            dots.push_back({r.point, (r.onPanel ? 0.003f : 0.004f) + 0.003f * distance, tip});
+        } else {
+            // Short fading stub so you can see where the hand points before reaching a screen.
+            laser.a = start;
+            laser.b = r.origin + r.dir * 0.35f;
+            laser.colorA = {tip.r, tip.g, tip.b, tip.a * 0.5f};
+            laser.colorB = {tip.r, tip.g, tip.b, 0.0f};
+        }
+        ribbons.push_back(laser);
+    }
+}
+
+void Overlay::applyLayoutAdjust(const LayoutAdjust& adjust, float dt, double now) {
+    if (adjust.active()) {
+        // Adjusts whichever layout is active (normal or theater).
+        setDistance(effectiveLayout().distanceM + adjust.distanceRate * dt * 0.8f, now);
+        setPrimaryWidth(effectiveLayout().primaryWidthM * std::exp(adjust.scaleRate * dt * 0.8f), now);
+    } else if (m_settingsDirtyAt >= 0 && now - m_settingsDirtyAt > kSettingsSaveDelay) {
+        m_settings.save(m_settingsPath);
+        m_settingsDirtyAt = -1;
+        LOG("layout saved: width %.2fm distance %.2fm", m_settings.layout.primaryWidthM, m_settings.layout.distanceM);
+    }
+}
+
+void Overlay::pulse(int hand) {
+    const auto device = hand == 0 ? pvrTrackedDevice_LeftController : pvrTrackedDevice_RightController;
+    pvr_triggerHapticPulse(m_session, device, 0.3f, 0.02f, 0.0f);
+}
+
+// ---- Layout: normal vs theater -------------------------------------------------------------------------
+
+LayoutParams Overlay::effectiveLayout() const {
+    LayoutParams l = m_settings.layout;
+    if (m_theater) {
+        l.primaryWidthM = m_settings.theaterWidthM;
+        l.distanceM = m_settings.theaterDistanceM;
+    }
+    return l;
+}
+
+bool Overlay::screenShown(size_t index) const {
+    // Theater mode keeps only the primary screen.
+    return !m_theater || m_screens[index].info.rect.primary;
+}
+
+void Overlay::setPrimaryWidth(float widthM, double now) {
+    const float distance = effectiveLayout().distanceM;
+    const float w = std::clamp(widthM, kMinPrimaryWidthM, distance * kMaxWidthPerDistance);
+    (m_theater ? m_settings.theaterWidthM : m_settings.layout.primaryWidthM) = w;
+    m_settingsDirtyAt = now;
+}
+
+void Overlay::setDistance(float distanceM, double now) {
+    (m_theater ? m_settings.theaterDistanceM : m_settings.layout.distanceM) = std::clamp(distanceM, kMinDistanceM, kMaxDistanceM);
+    setPrimaryWidth(effectiveLayout().primaryWidthM, now);  // re-clamp the width for the new distance
+}
+
+// The size slider is logarithmic so small and huge screens get equal travel.
+float Overlay::sizeToSlider() const {
+    const auto l = effectiveLayout();
+    const float maxW = l.distanceM * kMaxWidthPerDistance;
+    return std::clamp(std::log(l.primaryWidthM / kMinPrimaryWidthM) / std::log(maxW / kMinPrimaryWidthM), 0.0f, 1.0f);
+}
+
+float Overlay::sliderToSize(float t) const {
+    const float maxW = effectiveLayout().distanceM * kMaxWidthPerDistance;
+    return kMinPrimaryWidthM * std::pow(maxW / kMinPrimaryWidthM, t);
+}
+
+float Overlay::distanceToSlider() const {
+    return std::clamp((effectiveLayout().distanceM - kMinDistanceM) / (kMaxDistanceM - kMinDistanceM), 0.0f, 1.0f);
+}
+
+void Overlay::setTheater(bool on) {
+    if (m_theater == on) return;
+    m_theater = on;
+    m_pointer.releaseAll();
+    LOG("theater mode %s", on ? "on" : "off");
+}
+
+// ---- Toolbar and sheet placement ------------------------------------------------------------------------
+
+PanelTarget Overlay::computePanelTarget(const std::vector<QuadPlacement>& placements,
+                                        const std::vector<size_t>& shown) const {
+    PanelTarget p;
+    p.id = kToolbarId;
+    p.enabled = m_panelOk;
+
+    // Sit just below the primary screen's bottom edge as seen from the eyes, a bit closer than the screen.
+    float primaryDistance = 1.2f, bottomY = -0.45f;
+    for (size_t k = 0; k < shown.size() && k < placements.size(); ++k) {
+        if (!m_screens[shown[k]].info.rect.primary) continue;
+        primaryDistance = std::max(0.3f, -placements[k].pose.position.z);
+        bottomY = placements[k].pose.position.y - placements[k].heightM * 0.5f;
+    }
+    const float distance = std::clamp(primaryDistance * 0.85f, 0.45f, 1.3f);
+    p.widthM = 0.35f * distance * Panel::kWidth / 1000.0f;  // constant apparent size and text size
+    p.heightM = p.widthM * Panel::kHeight / Panel::kWidth;
+    const float y = std::max(bottomY * (distance / primaryDistance) - 0.03f - p.heightM * 0.5f, -0.7f);
+
+    Pose local;
+    local.position = {0, y, -distance};
+    local.orientation = quatFromAxisAngle({1, 0, 0}, std::atan2(y, distance));  // tilt to face the eyes
+    p.pose = compose(m_anchor, local);
+    return p;
+}
+
+PanelTarget Overlay::placePanel(const PanelTarget& ideal, float dt) {
+    // Frozen while any UI press is held: dragging a size/distance slider moves the screens, and if the
+    // toolbar (and the sheet stacked on it) followed them, the knob would slide out from under the laser.
+    if ((m_panelHand >= 0 || m_sheetHand >= 0) && m_panelPlaced) return m_panelShown;
+
+    // Otherwise glide to where it belongs; snap if it's far off (first frame, recenter across the room).
+    if (!m_panelPlaced || length(ideal.pose.position - m_panelShown.pose.position) > 0.5f) {
+        m_panelShown = ideal;
+    } else {
+        const float a = 1.0f - std::exp(-dt * 8.0f);
+        auto& s = m_panelShown;
+        s.pose.position = s.pose.position + (ideal.pose.position - s.pose.position) * a;
+        s.pose.orientation = nlerp(s.pose.orientation, ideal.pose.orientation, a);
+        s.widthM += (ideal.widthM - s.widthM) * a;
+        s.heightM += (ideal.heightM - s.heightM) * a;
+        s.enabled = ideal.enabled;
+    }
+    m_panelPlaced = true;
+    return m_panelShown;
+}
+
+PanelTarget Overlay::computeSheetTarget(const PanelTarget& toolbar) const {
+    PanelTarget p;
+    p.id = kSheetId;
+    const bool ok = m_sheetShown == Sheet::Games ? m_gamesPanelOk : m_settingsPanelOk;
+    p.enabled = ok && m_sheetShown != Sheet::None && m_sheetAnim > 0.01f;
+    if (!p.enabled) return p;
+
+    // Work in the screens' frame, starting from where the toolbar actually is, and stack the sheet on top
+    // of it. It slides up (and grows a little) as it opens.
+    const Pose toolbarLocal = compose(inverse(m_anchor), toolbar.pose);
+    const float distance = -toolbarLocal.position.z;
+    const float ease = 1.0f - (1.0f - m_sheetAnim) * (1.0f - m_sheetAnim);
+    const float scale = 0.92f + 0.08f * ease;
+    p.widthM = 0.62f * distance * scale;
+    p.heightM = p.widthM * GamesPanel::kHeight / GamesPanel::kWidth;  // both sheets share the size
+    const float y = toolbarLocal.position.y + toolbar.heightM * 0.5f + 0.025f + p.heightM * 0.5f - (1.0f - ease) * 0.12f;
+
+    Pose local;
+    local.position = {toolbarLocal.position.x, y, -distance};
+    local.orientation = quatFromAxisAngle({1, 0, 0}, std::atan2(y, distance));
+    p.pose = compose(m_anchor, local);
+    return p;
+}
+
+void Overlay::openSheet(Sheet sheet) {
+    if (m_sheet == sheet) return;
+    m_sheet = sheet;
+    LOG("sheet: %s", sheet == Sheet::Games ? "games" : sheet == Sheet::Settings ? "settings" : "closed");
+    if (sheet == Sheet::None) return;
+    // Switching straight from one sheet to the other swaps the content in place.
+    m_sheetShown = sheet;
+    m_sheetHand = -1;
+    m_sheetPressed = {};
+    if (sheet == Sheet::Games) {
+        // Refresh on open so newly installed games show up; the list from last time shows meanwhile.
+        m_games.refresh();
+        m_gamesScroll = 0;
+    } else {
+        m_games.readHeadsetSettings();
+        m_audio.refresh();
+        m_nextAudioRefresh = 0;
+    }
+}
+
+// ---- Actions ---------------------------------------------------------------------------------------------
+
+void Overlay::toggleRecording() {
+    const auto state = m_recorder.state();
+    if (state == Recorder::State::Idle) {
+        RecorderOptions options;
+        options.fps = m_settings.recordFps;
+        options.bitrateMbps = m_settings.recordBitrateMbps;
+        options.systemAudio = m_settings.recordSystemAudio;
+        options.microphone = m_settings.recordMic;
+        m_recorder.start(options);
+    } else if (state == Recorder::State::Recording || state == Recorder::State::Starting) {
+        m_recorder.stop();
+    }
+}
+
+void Overlay::setAudioDefault(bool output, int index) {
+    const auto& devices = output ? m_audio.outputs() : m_audio.inputs();
+    if (index < 0 || index >= static_cast<int>(devices.size())) return;
+    // Remember what Windows had before PimaxDesk's first change, so it can be put back later.
+    if (m_settings.audioRestore.empty()) {
+        m_settings.audioRestore = m_audio.defaults();
+        m_settings.save(m_settingsPath);
+        LOG("audio: saved previous defaults for restore");
+    }
+    m_audio.setDefault(output, devices[index].id);
+}
+
+void Overlay::restoreAudio() {
+    if (m_settings.audioRestore.empty()) return;
+    m_audio.restore(m_settings.audioRestore);
+    m_settings.audioRestore = {};
+    m_settings.save(m_settingsPath);
+}
+
+// ---- UI interaction --------------------------------------------------------------------------------------
+
+void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, const pvrPosef& head, float dt,
+                       double now) {
+    // Start a press: any hand pulling its trigger on a UI element.
+    for (int h = 0; h < 2; ++h) {
+        const HandRay& r = m_pointer.ray(h);
+        if (!r.triggerPressed || !r.onPanel) continue;
+        if (r.panelId == kToolbarId && m_panelHand < 0) {
+            const PanelElement element = m_panel.hitTest(r.panelU, r.panelV);
+            if (element == PanelElement::None) continue;
+            m_panelHand = h;
+            m_panelPressed = element;
+            pulse(h);
+        } else if (r.panelId == kSheetId && m_sheetHand < 0) {
+            SettingsHit hit;
+            if (m_sheetShown == Sheet::Games) {
+                const int tile = m_gamesPanel.hitTest(r.panelU, r.panelV, m_gamesScroll, m_gameList.size());
+                if (tile != GamesPanel::kNone) hit = {SettingsControl::None, tile};
+            } else {
+                hit = m_settingsPanel.hitTest(r.panelU, r.panelV, settingsState());
+            }
+            if (hit.control == SettingsControl::None && hit.index == -1) continue;
+            m_sheetHand = h;
+            m_sheetPressed = hit;
+            pulse(h);
+        }
+    }
+
+    // Toolbar: buttons fire on release, and only if still pointed at.
+    if (m_panelHand >= 0) {
+        const HandRay& r = m_pointer.ray(m_panelHand);
+        if (r.triggerReleased || !r.pressed) {
+            const bool stillOn = r.onPanel && r.panelId == kToolbarId && m_panel.hitTest(r.panelU, r.panelV) == m_panelPressed;
+            if (stillOn) {
+                switch (m_panelPressed) {
+                    case PanelElement::Games: openSheet(m_sheet == Sheet::Games ? Sheet::None : Sheet::Games); break;
+                    case PanelElement::Theater: setTheater(!m_theater); break;
+                    case PanelElement::Passthrough: togglePassthrough(); break;
+                    case PanelElement::Screenshot: m_screenshot.capture(); break;
+                    case PanelElement::Record: toggleRecording(); break;
+                    case PanelElement::Calibrate:
+                        openSheet(Sheet::None);
+                        launchRoomSetup();
+                        break;
+                    case PanelElement::Settings:
+                        openSheet(m_sheet == Sheet::Settings ? Sheet::None : Sheet::Settings);
+                        break;
+                    default: break;
+                }
+            }
+            m_panelHand = -1;
+            m_panelPressed = PanelElement::None;
+        }
+    }
+
+    if (m_sheetHand >= 0) {
+        const HandRay& r = m_pointer.ray(m_sheetHand);
+        if (m_sheetShown == Sheet::Games) {
+            // Games: tiles and Close fire on release.
+            if (r.triggerReleased || !r.pressed) {
+                const int pressed = m_sheetPressed.index;
+                const bool stillOn = r.onPanel && r.panelId == kSheetId &&
+                                     m_gamesPanel.hitTest(r.panelU, r.panelV, m_gamesScroll, m_gameList.size()) == pressed;
+                if (stillOn && pressed == GamesPanel::kClose) {
+                    openSheet(Sheet::None);
+                } else if (stillOn && pressed >= 0 && pressed < static_cast<int>(m_gameList.size())) {
+                    const Game& game = m_gameList[pressed];
+                    LOG("launching %ls (%ls)", game.name.c_str(), game.id.c_str());
+                    m_games.launch(game.id);
+                    openSheet(Sheet::None);
+                }
+                m_sheetHand = -1;
+                m_sheetPressed = {};
+            }
+        } else {
+            // Settings: sliders follow the ray across the sheet's plane while held (even past its edges).
+            const SettingsControl c = m_sheetPressed.control;
+            const bool isSlider = c == SettingsControl::SizeSlider || c == SettingsControl::DistanceSlider ||
+                                  c == SettingsControl::Brightness || c == SettingsControl::Quality;
+            float t, u, v;
+            if (isSlider && r.tracked && rayQuad(r.origin, r.dir, sheet.pose, sheet.widthM, sheet.heightM, t, u, v)) {
+                const float value = m_settingsPanel.sliderValueAt(u);
+                switch (c) {
+                    case SettingsControl::SizeSlider: setPrimaryWidth(sliderToSize(value), now); break;
+                    case SettingsControl::DistanceSlider:
+                        setDistance(kMinDistanceM + value * (kMaxDistanceM - kMinDistanceM), now);
+                        break;
+                    case SettingsControl::Brightness: {
+                        const int b = static_cast<int>(std::lround(value * 100));
+                        if (b != m_games.headsetSettings().brightness) m_games.setBrightness(b);
+                        break;
+                    }
+                    case SettingsControl::Quality: {
+                        const float q = std::round((kMinQuality + value * (kMaxQuality - kMinQuality)) * 20.0f) / 20.0f;
+                        if (std::fabs(q - m_games.headsetSettings().renderQuality) > 0.001f) m_games.setRenderQuality(q);
+                        break;
+                    }
+                    default: break;
+                }
+            }
+            if (r.triggerReleased || !r.pressed) {
+                const bool stillOn = r.onPanel && r.panelId == kSheetId &&
+                                     m_settingsPanel.hitTest(r.panelU, r.panelV, settingsState()) == m_sheetPressed;
+                if (stillOn && !isSlider) activateSetting(m_sheetPressed, head, now);
+                m_sheetHand = -1;
+                m_sheetPressed = {};
+            }
+        }
+    }
+
+    // Stick scrolls the games grid while pointing at it.
+    if (sheet.enabled && m_sheetShown == Sheet::Games) {
+        float scroll = 0;
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.onPanel && r.panelId == kSheetId) {
+                const float y = input.JoyStick[h].y;
+                if (std::fabs(y) > 0.2f) scroll -= y * 1400.0f * dt;
+            }
+        }
+        m_gamesScroll = std::clamp(m_gamesScroll + scroll, 0.0f, m_gamesPanel.maxScroll(m_gameList.size()));
+    }
+
+    // Keep the audio lists current while they're on screen (devices come and go).
+    if (sheet.enabled && m_sheetShown == Sheet::Settings && m_settingsTab == SettingsTab::Audio && now >= m_nextAudioRefresh) {
+        m_audio.refresh();
+        m_nextAudioRefresh = now + 2.0;
+    }
+}
+
+void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, double now) {
+    const HeadsetSettings hs = m_games.headsetSettings();
+    switch (hit.control) {
+        case SettingsControl::TabDisplay: m_settingsTab = SettingsTab::Display; break;
+        case SettingsControl::TabHeadset:
+            m_settingsTab = SettingsTab::Headset;
+            m_games.readHeadsetSettings();
+            break;
+        case SettingsControl::TabAudio:
+            m_settingsTab = SettingsTab::Audio;
+            m_audio.refresh();
+            break;
+        case SettingsControl::Close: openSheet(Sheet::None); break;
+        case SettingsControl::Curved:
+        case SettingsControl::Flat:
+            m_settings.layout.curved = hit.control == SettingsControl::Curved;
+            m_settingsDirtyAt = now;
+            break;
+        case SettingsControl::Environment:
+            m_settings.environment = !m_settings.environment;
+            m_settingsDirtyAt = now;
+            break;
+        case SettingsControl::Recenter: recenter(head); break;
+        case SettingsControl::RoomSetup:
+            openSheet(Sheet::None);
+            launchRoomSetup();
+            break;
+        case SettingsControl::SmartSmoothing: m_games.setSmartSmoothing(!hs.smartSmoothing); break;
+        case SettingsControl::Foveated: m_games.setFoveated(!hs.foveated); break;
+        case SettingsControl::AudioOutput: setAudioDefault(true, hit.index); break;
+        case SettingsControl::AudioInput: setAudioDefault(false, hit.index); break;
+        case SettingsControl::AudioRestore: restoreAudio(); break;
+        default: break;
+    }
+}
+
+// ---- UI state for drawing --------------------------------------------------------------------------------
+
+Panel::State Overlay::panelState() const {
+    Panel::State s;
+    // Hover follows the active hand first, then the other one.
+    for (int pass = 0; pass < 2 && s.hover == PanelElement::None; ++pass) {
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.active == (pass == 0) && r.onPanel && r.panelId == kToolbarId) s.hover = m_panel.hitTest(r.panelU, r.panelV);
+        }
+    }
+    s.pressed = m_panelPressed;
+    s.gamesOpen = m_sheet == Sheet::Games;
+    s.settingsOpen = m_sheet == Sheet::Settings;
+    s.theaterOn = m_theater;
+    s.passthroughOn = m_passthroughOn;
+
+    switch (m_recorder.state()) {
+        case Recorder::State::Starting: s.record = RecordUiState::Starting; break;
+        case Recorder::State::Recording:
+            s.record = RecordUiState::Recording;
+            s.recordSeconds = m_recorder.elapsedSeconds();
+            break;
+        case Recorder::State::Stopping: s.record = RecordUiState::Stopping; break;
+        case Recorder::State::Idle: {
+            bool failed = false;
+            const uint64_t at = m_recorder.lastFinishedAt(&failed);
+            if (at != 0 && GetTickCount64() - at < 4000) s.record = failed ? RecordUiState::Failed : RecordUiState::Saved;
+            break;
+        }
+    }
+    if (m_screenshot.busy()) {
+        s.shot = ShotUiState::Busy;
+    } else {
+        bool failed = false;
+        const uint64_t at = m_screenshot.lastFinishedAt(&failed);
+        if (at != 0 && GetTickCount64() - at < 3000) s.shot = failed ? ShotUiState::Failed : ShotUiState::Saved;
+    }
+
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t clock[8];
+    swprintf(clock, 8, L"%02d:%02d", t.wHour, t.wMinute);
+    s.clock = clock;
+    return s;
+}
+
+GamesPanel::State Overlay::gamesState() const {
+    GamesPanel::State s;
+    s.gamesVersion = m_gameListVersion;
+    s.loading = m_games.loading();
+    s.scroll = m_gamesScroll;
+    s.pressed = m_sheetHand >= 0 ? m_sheetPressed.index : GamesPanel::kNone;
+    for (int pass = 0; pass < 2 && s.hover == GamesPanel::kNone; ++pass) {
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.active == (pass == 0) && r.onPanel && r.panelId == kSheetId) {
+                s.hover = m_gamesPanel.hitTest(r.panelU, r.panelV, m_gamesScroll, m_gameList.size());
+            }
+        }
+    }
+    return s;
+}
+
+SettingsPanel::State Overlay::settingsState() const {
+    SettingsPanel::State s;
+    s.tab = m_settingsTab;
+    s.pressed = m_sheetHand >= 0 ? m_sheetPressed : SettingsHit{};
+
+    const auto l = effectiveLayout();
+    s.theater = m_theater;
+    s.size = sizeToSlider();
+    const float radians = l.curved ? l.primaryWidthM / l.distanceM : 2.0f * std::atan(l.primaryWidthM / (2.0f * l.distanceM));
+    wchar_t text[32];
+    swprintf(text, 32, L"%d°", static_cast<int>(std::lround(radians * 180.0f / kPi)));
+    s.sizeText = text;
+    s.distance = distanceToSlider();
+    swprintf(text, 32, L"%.1f m", l.distanceM);
+    s.distanceText = text;
+    s.curved = m_settings.layout.curved;
+    s.environment = m_settings.environment;
+
+    const HeadsetSettings hs = m_games.headsetSettings();
+    s.headsetValid = hs.valid;
+    s.brightness = hs.brightness / 100.0f;
+    s.brightnessText = std::to_wstring(hs.brightness);
+    s.quality = (hs.renderQuality - kMinQuality) / (kMaxQuality - kMinQuality);
+    swprintf(text, 32, L"%d%%", static_cast<int>(std::lround(hs.renderQuality * 100)));
+    s.qualityText = text;
+    s.smartSmoothing = hs.smartSmoothing;
+    s.foveated = hs.foveated;
+
+    const auto& d = m_audio.defaults();
+    for (size_t i = 0; i < m_audio.outputs().size(); ++i) {
+        s.outputs.push_back(m_audio.outputs()[i].name);
+        if (m_audio.outputs()[i].id == d.output[0]) s.defaultOutput = static_cast<int>(i);
+    }
+    for (size_t i = 0; i < m_audio.inputs().size(); ++i) {
+        s.inputs.push_back(m_audio.inputs()[i].name);
+        if (m_audio.inputs()[i].id == d.input[0]) s.defaultInput = static_cast<int>(i);
+    }
+    s.canRestore = !m_settings.audioRestore.empty();
+    if (s.canRestore) {
+        auto name = [&](const std::wstring& id) {
+            const std::wstring n = m_audio.nameOf(id);
+            return n.empty() ? std::wstring(L"(disconnected)") : n;
+        };
+        s.restoreText = L"Output: " + name(m_settings.audioRestore.output[0]) + L"\nInput: " +
+                        name(m_settings.audioRestore.input[0]);
+    }
+
+    // Hover (computed last: hit testing needs the rest of the state, e.g. the tab and device counts).
+    for (int pass = 0; pass < 2 && s.hover.control == SettingsControl::None; ++pass) {
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.active == (pass == 0) && r.onPanel && r.panelId == kSheetId) {
+                s.hover = m_settingsPanel.hitTest(r.panelU, r.panelV, s);
+            }
+        }
+    }
+    return s;
+}
+
+void Overlay::updateIdle(double now, bool mounted) {
+    if (now >= m_nextIdleConfigRead) {
+        m_nextIdleConfigRead = now + kIdleConfigReadSeconds;
+        const int seconds = pvr_getIntConfig(m_session, "screen_off_timeout_second", kDefaultScreenOffSeconds);
+        if (seconds != m_idle.timeout() || m_nextIdleSample == 0) {
+            LOG("idle: screen off after %d s without headset motion%s", seconds, seconds <= 0 ? " (disabled)" : "");
+            m_idle.setTimeout(seconds);
+        }
+    }
+    if (now < m_nextIdleSample) return;
+    m_nextIdleSample = now + kIdleSampleSeconds;
+
+    // Sampled outside the frame pacing: while the screen is off the runtime may stop pacing frames,
+    // and waking up must not depend on that.
+    pvrTrackingState tracking{};
+    pvrInputState input{};
+    const bool haveTracking = pvr_getTrackingState(m_session, now, &tracking) == pvr_success;
+    const bool haveInput = pvr_getInputState(m_session, &input) == pvr_success;
+
+    IdleSample s;
+    s.now = now;
+    s.mounted = mounted;
+    if (haveTracking) {
+        const auto& head = tracking.HeadPose;
+        s.orientationValid = (head.StatusFlags & pvrStatus_OrientationTracked) != 0;
+        s.positionValid = (head.StatusFlags & pvrStatus_PositionTracked) != 0;
+        s.orientation = fromPvr(head.ThePose).orientation;
+        s.position = fromPvr(head.ThePose).position;
+    }
+    if (haveInput) {
+        for (int h = 0; h < 2; ++h) {
+            const float stick = std::hypot(input.JoyStick[h].x, input.JoyStick[h].y);
+            if (input.HandButtons[h] != 0 || input.Trigger[h] > 0.5f || input.Grip[h] > 0.5f || stick > 0.5f) {
+                s.userInput = true;
+            }
+        }
+    }
+
+    // The runtime's key is named backwards: display_blank = 0 turns the panels off, 1 turns them on.
+    switch (m_idle.update(s)) {
+        case IdleMonitor::Action::ScreenOff: {
+            const pvrResult r = pvr_setIntConfig(m_session, "display_blank", 0);
+            LOG("idle: no headset motion for %.0f s, screen off (display_blank=0 -> %d)", m_idle.timeout(), r);
+            break;
+        }
+        case IdleMonitor::Action::ScreenOn: {
+            const pvrResult r = pvr_setIntConfig(m_session, "display_blank", 1);
+            LOG("idle: %s, screen on (display_blank=1 -> %d)", m_idle.lastWakeReason(), r);
+            break;
+        }
+        case IdleMonitor::Action::None: break;
+    }
+}
+
+void Overlay::logStatusChanges(const pvrHmdStatus& s) {
+    if (std::memcmp(&s, &m_lastStatus, sizeof s) != 0) {
+        LOG("hmd status: ready=%d present=%d mounted=%d visible=%d inputFocus=%d displayLost=%d quit=%d",
+            s.ServiceReady, s.HmdPresent, s.HmdMounted, s.IsVisible, s.HasInputFocus, s.DisplayLost, s.ShouldQuit);
+        m_lastStatus = s;
+    }
+}
+
+void Overlay::logButtonChanges(const pvrInputState& input) {
+    // Spike diagnostics: tells us which buttons the runtime actually delivers to the overlay.
+    if (input.HandButtons[0] != m_lastButtons[0] || input.HandButtons[1] != m_lastButtons[1]) {
+        LOG("buttons L=0x%04x R=0x%04x", input.HandButtons[0], input.HandButtons[1]);
+        m_lastButtons[0] = input.HandButtons[0];
+        m_lastButtons[1] = input.HandButtons[1];
+    }
+}
+
+int Overlay::run() {
+    long long frameIndex = 0;
+    double lastTime = pvr_getTimeSeconds(m_env);
+    double nextTopologyCheck = lastTime + kTopologyCheckSeconds;
+    int waitErrors = 0, endErrors = 0;
+    pvrLayerQuad panelQuad{};
+    pvrLayerQuad gamesQuad{};
+    pvrLayerEyeFov contentLayer{};
+    std::vector<TexturedQuad> contentQuads;
+    std::vector<MeshDraw> meshes;
+
+    std::vector<pvrLayerQuad> quads;
+    std::vector<const pvrLayerHeader*> layerPtrs;
+    std::vector<ScreenTarget> targets;
+    std::vector<Ribbon> ribbons;
+    std::vector<Dot> dots;
+    pvrLayerEyeFov pointerLayer{};
+    pvrLayerEyeFov envLayer{};
+    bool envShown = false;
+
+    LOG("entering frame loop");
+    for (;;) {
+        pvrHmdStatus status{};
+        if (pvr_getHmdStatus(m_session, &status) == pvr_success) {
+            logStatusChanges(status);
+            if (status.ShouldQuit) {
+                LOG("runtime asked us to quit");
+                return 0;
+            }
+            // Putting the headset on: the runtime resets the overlay to hidden, and the pose we centered
+            // on while the headset lay on the desk is meaningless. Re-show and recenter on the real head.
+            if (status.HmdMounted && !m_wasMounted) {
+                m_needsMountRecenter = true;
+                if (wantComposited()) publishVisibility(true);
+            }
+            m_wasMounted = status.HmdMounted != 0;
+        }
+
+        const double now = pvr_getTimeSeconds(m_env);
+        const float dt = static_cast<float>(std::clamp(now - lastTime, 0.0, 0.1));
+        lastTime = now;
+        updateIdle(now, m_wasMounted);
+
+        if (now >= nextTopologyCheck) {
+            nextTopologyCheck = now + kTopologyCheckSeconds;
+            auto monitors = enumerateMonitors();
+            if (monitorsChanged(monitors)) {
+                LOG("monitor layout changed");
+                rebuildScreens(std::move(monitors));
+            }
+        }
+
+        const pvrResult waitResult = pvr_waitToBeginFrame(m_session, frameIndex);
+        if (waitResult != pvr_success) {
+            // Pimax's overlay also skips frames here; the runtime throttles overlays at times.
+            if (shouldLog(waitErrors)) LOG("pvr_waitToBeginFrame -> %d (frame %lld)", waitResult, frameIndex);
+            ++frameIndex;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
+        pvr_beginFrame(m_session, frameIndex);
+
+        const double displayTime = pvr_getPredictedDisplayTime(m_session, frameIndex);
+        pvrTrackingState tracking{};
+        pvr_getTrackingState(m_session, displayTime, &tracking);
+        pvrInputState input{};
+        pvr_getInputState(m_session, &input);
+
+        logButtonChanges(input);
+        handleSystemButton(input, tracking, now);
+        watchVisibleApp(now);
+        if ((wantComposited() ? 1 : 0) != m_publishedComposited) publishVisibility(false);
+        if ((!m_anchorValid || m_needsMountRecenter) && (tracking.HeadPose.StatusFlags & pvrStatus_OrientationTracked)) {
+            recenter(tracking.HeadPose.ThePose);
+            m_needsMountRecenter = false;
+        }
+
+        for (auto& s : m_screens) s.capture->poll();
+
+        quads.clear();
+        layerPtrs.clear();
+        targets.clear();
+        // Passthrough at the very bottom: a texture-less VST layer the runtime fills with the camera view.
+        static const pvrLayerVST kPassthroughLayer{{pvrLayerType_VST, 0}};
+        if (wantPassthroughLayer()) layerPtrs.push_back(&kPassthroughLayer.Header);
+
+        // Environment next (behind everything else): whenever no game is in front, even with the screens hidden.
+        const bool wantEnv = m_anchorValid && wantEnvironment();
+        if (wantEnv != envShown) {
+            LOG("environment %s", wantEnv ? "on" : "off");
+            envShown = wantEnv;
+        }
+        if (wantEnv) {
+            // Theater dims the scenery so the screen stands out.
+            const EnvironmentParams env{m_anchor, static_cast<float>(std::fmod(now, 3600.0)), m_theater ? 0.35f : 1.0f};
+            if (m_envLayer.renderEnvironment(tracking.HeadPose.ThePose, now, env, envLayer)) {
+                layerPtrs.push_back(&envLayer.Header);
+            }
+        }
+
+        // Developer self-test: touch %LOCALAPPDATA%\PimaxDesk\record-test.request for a silent 5 s recording.
+        if (now >= m_nextDevCheck) {
+            m_nextDevCheck = now + 1.0;
+            const std::wstring request = appDataDir() + L"\\record-test.request";
+            if (GetFileAttributesW(request.c_str()) != INVALID_FILE_ATTRIBUTES &&
+                m_recorder.state() == Recorder::State::Idle) {
+                DeleteFileW(request.c_str());
+                RecorderOptions silent;
+                silent.systemAudio = false;
+                silent.microphone = false;
+                LOG("record self-test: starting silent 5 s recording");
+                m_recorder.start(silent);
+                m_testRecordStopAt = now + 5.0;
+            }
+        }
+        // Developer self-test: touch %LOCALAPPDATA%\PimaxDesk\vst-test.request to toggle passthrough.
+        if (now >= m_nextVstDevCheck) {
+            m_nextVstDevCheck = now + 1.0;
+            const std::wstring request = appDataDir() + L"\\vst-test.request";
+            if (GetFileAttributesW(request.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                DeleteFileW(request.c_str());
+                LOG("passthrough self-test: toggling");
+                togglePassthrough();
+            }
+        }
+        pollPassthrough(now);
+
+        if (m_testRecordStopAt > 0 && now >= m_testRecordStopAt) {
+            m_testRecordStopAt = 0;
+            m_recorder.stop();
+        }
+
+        // While recording or taking a screenshot, draw screens and panels into our own eye buffer: Pimax's
+        // undistorted mirror (which both capture from) misplaces rotated quad layers.
+        const bool captureActive = m_recorder.state() != Recorder::State::Idle || m_screenshot.busy();
+        const bool recordMode = captureActive && ensureContentLayer();
+        if (recordMode != m_recordMode) {
+            LOG("record mode %s", recordMode ? "on (screens drawn in eye buffer)" : "off (quad layers)");
+            m_recordMode = recordMode;
+            for (auto& s : m_screens) s.mipDirty = true;
+        }
+
+        // Sheet open/close animation runs even while hidden, so it's settled when the screens come back.
+        const float animStep = dt / 0.22f;  // ~0.2 s
+        m_sheetAnim = std::clamp(m_sheetAnim + (m_sheet != Sheet::None ? animStep : -animStep), 0.0f, 1.0f);
+        if (m_sheetAnim == 0 && m_sheet == Sheet::None) m_sheetShown = Sheet::None;
+
+        if (m_visible && m_anchorValid) {
+            copyFreshFrames();
+
+            // Screens taking part (theater: primary only), laid out like Windows arranges them.
+            std::vector<size_t> shown;
+            std::vector<MonitorRect> rects;
+            for (size_t i = 0; i < m_screens.size(); ++i) {
+                if (!screenShown(i)) continue;
+                shown.push_back(i);
+                rects.push_back(m_screens[i].info.rect);
+            }
+            const auto placements = computeLayout(rects, effectiveLayout());
+
+            quads.reserve(shown.size());
+            for (size_t k = 0; k < shown.size(); ++k) {
+                const Screen& s = m_screens[shown[k]];
+                const Pose world = compose(m_anchor, placements[k].pose);
+                targets.push_back({world, placements[k].widthM, placements[k].heightM, s.info.rect});
+                if (!s.hasImage) continue;
+
+                pvrLayerQuad q{};
+                q.Header.Type = pvrLayerType_Quad;
+                q.Header.Flags = 0;
+                q.ColorTexture = s.chain;
+                q.Viewport = {0, 0, s.width, s.height};
+                q.QuadPoseCenter = toPvr(world);
+                q.QuadSize = {placements[k].widthM, placements[k].heightM};
+                quads.push_back(q);
+            }
+            if (!recordMode) {
+                for (const auto& q : quads) layerPtrs.push_back(&q.Header);
+            }
+
+            // UI: the toolbar below the screens, and the sheet (Games / Settings) that slides up above it.
+            if (m_sheetShown == Sheet::Games) {
+                uint64_t gamesVersion = 0;
+                auto list = m_games.games(&gamesVersion);
+                if (gamesVersion != m_gameListVersion) {
+                    m_gameList = std::move(list);
+                    m_gameListVersion = gamesVersion;
+                }
+            }
+            const PanelTarget toolbar = placePanel(computePanelTarget(placements, shown), dt);
+            const PanelTarget sheet = computeSheetTarget(toolbar);
+            const std::vector<PanelTarget> uiTargets{toolbar, sheet};
+            const auto adjust =
+                m_pointer.update(tracking, input, targets, uiTargets, dt, [this](int hand) { pulse(hand); });
+            applyLayoutAdjust(adjust, dt, now);
+            updateUi(sheet, input, tracking.HeadPose.ThePose, dt, now);
+
+            auto pushQuad = [&](pvrLayerQuad& quad, pvrTextureSwapChain chain, int w, int h, const PanelTarget& t) {
+                quad = {};
+                quad.Header.Type = pvrLayerType_Quad;
+                quad.ColorTexture = chain;
+                quad.Viewport = {0, 0, w, h};
+                quad.QuadPoseCenter = toPvr(t.pose);
+                quad.QuadSize = {t.widthM, t.heightM};
+                layerPtrs.push_back(&quad.Header);
+            };
+            const bool toolbarReady = toolbar.enabled && m_panel.update(panelState());
+            bool sheetReady = false;
+            pvrTextureSwapChain sheetChain = nullptr;
+            ID3D11ShaderResourceView* sheetSrv = nullptr;
+            if (sheet.enabled && m_sheetShown == Sheet::Games) {
+                sheetReady = m_gamesPanel.update(gamesState(), m_gameList);
+                sheetChain = m_gamesPanel.chain();
+                sheetSrv = m_gamesPanel.srv();
+            } else if (sheet.enabled && m_sheetShown == Sheet::Settings) {
+                sheetReady = m_settingsPanel.update(settingsState());
+                sheetChain = m_settingsPanel.chain();
+                sheetSrv = m_settingsPanel.srv();
+            }
+            if (!recordMode) {
+                if (toolbarReady) pushQuad(panelQuad, m_panel.chain(), Panel::kWidth, Panel::kHeight, toolbar);
+                if (sheetReady) pushQuad(gamesQuad, sheetChain, GamesPanel::kWidth, GamesPanel::kHeight, sheet);
+            } else {
+                updateMipCopies();
+                contentQuads.clear();
+                for (size_t k = 0; k < shown.size() && k < targets.size(); ++k) {
+                    if (const auto& srv = m_screens[shown[k]].mipSrv) {
+                        contentQuads.push_back({targets[k].pose, targets[k].widthM, targets[k].heightM, srv.get()});
+                    }
+                }
+                // Panels are closer than the screens, so drawing them last keeps the order right.
+                if (toolbarReady) contentQuads.push_back({toolbar.pose, toolbar.widthM, toolbar.heightM, m_panel.srv()});
+                if (sheetReady) contentQuads.push_back({sheet.pose, sheet.widthM, sheet.heightM, sheetSrv});
+                if (m_contentLayer.renderTexturedQuads(tracking.HeadPose.ThePose, now, contentQuads, contentLayer)) {
+                    layerPtrs.push_back(&contentLayer.Header);
+                }
+            }
+
+            // Lasers and controllers go last so they draw on top of the screens and panels.
+            ribbons.clear();
+            dots.clear();
+            meshes.clear();
+            buildPointerVisuals(ribbons, dots, meshes);
+            if (m_eyeLayerOk &&
+                m_eyeLayer.renderPrimitives(tracking.HeadPose.ThePose, now, ribbons, dots, meshes, pointerLayer)) {
+                layerPtrs.push_back(&pointerLayer.Header);
+            }
+        }
+
+        // The runtime rejects an empty layer list, so submit a single disabled layer while hidden.
+        static const pvrLayerHeader kDisabledLayer{pvrLayerType_Disabled, 0};
+        if (layerPtrs.empty()) layerPtrs.push_back(&kDisabledLayer);
+        const pvrResult endResult =
+            pvr_endFrame(m_session, frameIndex, layerPtrs.data(), static_cast<unsigned>(layerPtrs.size()));
+        if (endResult != pvr_success && shouldLog(endErrors)) {
+            LOG("pvr_endFrame -> %d (frame %lld, %zu layers)", endResult, frameIndex, layerPtrs.size());
+        }
+        ++frameIndex;
+    }
+}
+
+}  // namespace pd

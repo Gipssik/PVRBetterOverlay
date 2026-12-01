@@ -1,0 +1,197 @@
+#pragma once
+
+#include <windows.h>
+#include <d3d11.h>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "PVR_API.h"
+#include "PVR_API_D3D.h"
+#include "capture.h"
+#include "eyelayer.h"
+#include "input.h"
+#include "models.h"
+#include "gamespanel.h"
+#include "games.h"
+#include "audio.h"
+#include "idle.h"
+#include "panel.h"
+#include "recorder.h"
+#include "settings.h"
+#include "settingspanel.h"
+
+namespace pd {
+
+// Our replacement for Pimax's pi_overlay.exe: a PVR client that pi_server launches and keeps alive.
+// It shows every Windows monitor as its own quad layer, arranged like Display Settings.
+class Overlay {
+public:
+    Overlay();
+    ~Overlay();
+
+    bool initialize();
+    int run();
+
+private:
+    struct Screen {
+        MonitorInfo info;
+        std::unique_ptr<MonitorCapture> capture;
+        pvrTextureSwapChain chain = nullptr;
+        std::vector<winrt::com_ptr<ID3D11Texture2D>> buffers;
+        int width = 0, height = 0;
+        bool hasImage = false;
+        int lastIndex = -1;  // swapchain buffer holding the newest frame
+        // Mipmapped copy for drawing the screen into our own eye buffer (record mode only).
+        winrt::com_ptr<ID3D11Texture2D> mipTex;
+        winrt::com_ptr<ID3D11ShaderResourceView> mipSrv;
+        bool mipDirty = true;
+    };
+
+    bool createDevice();
+    void rebuildScreens(std::vector<MonitorInfo> monitors);
+    void destroyScreens();
+    bool monitorsChanged(const std::vector<MonitorInfo>& now) const;
+    void copyFreshFrames();
+    void updateMipCopies();
+    bool ensureContentLayer();
+    void recenter(const pvrPosef& head);
+    void handleSystemButton(const pvrInputState& input, const pvrTrackingState& tracking, double now);
+    void watchVisibleApp(double now);
+    void applyLayoutAdjust(const LayoutAdjust& adjust, float dt, double now);
+    void updateIdle(double now, bool mounted);
+    void logStatusChanges(const pvrHmdStatus& status);
+    void logButtonChanges(const pvrInputState& input);
+    void setVisible(bool visible, const char* reason);
+    bool wantEnvironment() const;
+    bool wantComposited() const;
+    bool wantPassthroughLayer() const;
+    void publishVisibility(bool force);
+    PanelTarget placePanel(const PanelTarget& ideal, float dt);
+    void buildPointerVisuals(std::vector<Ribbon>& ribbons, std::vector<Dot>& dots, std::vector<MeshDraw>& meshes) const;
+    void pulse(int hand);
+
+    enum class Sheet { None, Games, Settings };
+
+    // Layout (normal vs theater)
+    LayoutParams effectiveLayout() const;
+    bool screenShown(size_t index) const;
+    void setPrimaryWidth(float widthM, double now);
+    void setDistance(float distanceM, double now);
+    float sizeToSlider() const;
+    float sliderToSize(float t) const;
+    float distanceToSlider() const;
+    void setTheater(bool on);
+
+    // UI
+    PanelTarget computePanelTarget(const std::vector<QuadPlacement>& placements, const std::vector<size_t>& shown) const;
+    PanelTarget computeSheetTarget(const PanelTarget& toolbar) const;
+    void openSheet(Sheet sheet);
+    void updateUi(const PanelTarget& sheet, const pvrInputState& input, const pvrPosef& head, float dt, double now);
+    void activateSetting(const SettingsHit& hit, const pvrPosef& head, double now);
+    Panel::State panelState() const;
+    GamesPanel::State gamesState() const;
+    SettingsPanel::State settingsState() const;
+
+    // Actions and status
+    void pollPassthrough(double now);
+    void togglePassthrough();
+    void launchRoomSetup();
+    void toggleRecording();
+    void setAudioDefault(bool output, int index);
+    void restoreAudio();
+
+    pvrEnvHandle m_env = nullptr;
+    pvrSessionHandle m_session = nullptr;
+    winrt::com_ptr<ID3D11Device> m_device;
+    winrt::com_ptr<ID3D11DeviceContext> m_context;
+    winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice m_winrtDevice{nullptr};
+
+    std::vector<Screen> m_screens;
+    Settings m_settings;
+    std::wstring m_settingsPath;
+    PointerInput m_pointer;
+    EyeLayer m_eyeLayer;  // lasers, on top of the screens
+    bool m_eyeLayerOk = false;
+    EyeLayer m_envLayer;  // environment, behind the screens
+    bool m_envLayerOk = false;
+    // Screens + panels drawn into an eye buffer instead of quad layers, used while recording: Pimax's
+    // undistorted mirror (what PimaxToolkit records) misplaces rotated quad layers.
+    EyeLayer m_contentLayer;
+    bool m_contentLayerOk = false;
+    bool m_contentLayerTried = false;
+    bool m_recordMode = false;
+    double m_nextDevCheck = 0;
+    double m_testRecordStopAt = 0;
+    double m_nextVstDevCheck = 0;
+
+    // Passthrough (Pimax "VST"): shown by pi_vst.exe, switched by the runtime.
+    bool m_passthroughOn = false;
+    int m_vstToggleValue = 0;
+    int m_vstSupport = -2, m_vstShow = -2, m_vstLayer = -2;  // last values read (-2 = never)
+    double m_nextPassthroughPoll = 0;
+
+    HANDLE m_roomSetupProcess = nullptr;  // PVRGuardian.exe, while running
+    Panel m_panel;
+    bool m_panelOk = false;
+    int m_panelHand = -1;  // hand holding a panel press / slider drag
+    PanelElement m_panelPressed = PanelElement::None;
+    PanelTarget m_panelShown;  // where the panel actually is (frozen while pressed, then glides)
+    bool m_panelPlaced = false;
+
+    // Sheets above the toolbar (one at a time; they share position and size).
+    Sheet m_sheet = Sheet::None;       // what's open (or opening)
+    Sheet m_sheetShown = Sheet::None;  // what's drawn, including while sliding closed
+    float m_sheetAnim = 0;             // 0 closed .. 1 open
+    int m_sheetHand = -1;              // hand holding a press / slider drag on the sheet
+    SettingsHit m_sheetPressed;        // for Games: index = tile (or kClose)
+
+    GamesPanel m_gamesPanel;
+    bool m_gamesPanelOk = false;
+    GameLibrary m_games;           // games and Pimax headset settings (same service)
+    std::vector<Game> m_gameList;  // snapshot used for drawing and hit testing
+    uint64_t m_gameListVersion = 0;
+    float m_gamesScroll = 0;       // pixels
+
+    SettingsPanel m_settingsPanel;
+    bool m_settingsPanelOk = false;
+    SettingsTab m_settingsTab = SettingsTab::Display;
+    AudioDevices m_audio;
+    double m_nextAudioRefresh = 0;
+
+    bool m_theater = false;
+    ControllerModel m_controllers[2];
+
+    Recorder m_recorder;
+    Screenshotter m_screenshot;
+
+    int m_publishedComposited = -1;  // last show_overlay value sent
+
+
+    bool m_wasMounted = false;
+    bool m_needsMountRecenter = false;
+
+    // Screen off after a while without headset motion (Pimax's overlay did this; pi_server doesn't).
+    IdleMonitor m_idle;
+    double m_nextIdleSample = 0;
+    double m_nextIdleConfigRead = 0;
+
+    Pose m_anchor;
+    bool m_anchorValid = false;
+    bool m_visible = true;  // screens, panel and lasers (home button toggles this)
+
+    bool m_systemDown[2] = {};
+    double m_systemDownAt[2] = {};
+    bool m_systemLongFired[2] = {};
+
+    uint32_t m_visiblePid = 0;     // pvrPerfStats::VisibleProcessId
+    int m_activeClientPid = 0;     // "active_client_pid" config, what Pimax's overlay watches
+    uint32_t m_otherAppPid = 0;    // a game (any client but us) is in front, from either signal
+    double m_nextVisibleCheck = 0;
+    double m_settingsDirtyAt = -1;
+    pvrHmdStatus m_lastStatus{};
+    uint32_t m_lastButtons[2] = {};
+};
+
+}  // namespace pd
