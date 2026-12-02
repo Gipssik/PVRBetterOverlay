@@ -65,7 +65,7 @@ Prefer PowerShell? `install.ps1` / `uninstall.ps1` in an administrator PowerShel
 | Input | Action |
 |---|---|
 | Home (short press) | show / hide the screens (with no game running the environment stays; in a game everything hides) |
-| Home (hold) | recenter the screens in front of you |
+| Home (hold) | recenter the screens in front of you (in a game it only recenters, the overlay stays hidden) |
 | Point + trigger | move the Windows cursor, left click / drag |
 | B / Y | right click |
 | Stick | scroll (vertical and horizontal) |
@@ -81,7 +81,8 @@ The screens come back automatically when a game exits.
 
 - **Games** slides up the library: point + trigger on a cover launches it, the stick scrolls.
 - **Theater**: only the primary screen, bigger and farther away (its own size and distance).
-- **Passthrough**: the camera view behind the screens.
+- **Passthrough**: the camera view behind the screens. In a game it replaces the game's view while the
+  overlay is shown; hiding the overlay brings the game back.
 - **Screenshot**: right-eye PNG to `Pictures\PVRBetterOverlay`. **Record**: MP4 to `Videos\PVRBetterOverlay`.
 - **Calibrate**: opens Pimax's room setup (PVRGuardian). Its first screen has **Quick mode** (stand / sit,
   area size, touch the floor) and Custom mode.
@@ -205,7 +206,8 @@ Controllers use the real Crystal controller models from Pimax's SteamVR driver
 - **Passthrough** sends `pvr_setIntConfig("toggle_vst", …)`, the same command as Pimax's overlay (values
   alternate because repeats are dropped) and reads the state back from `show_vst`. `pi_vst.exe` provides
   the camera view, but the runtime only composites it where a client submits a texture-less
-  `pvrLayerType_VST` layer, so the overlay puts one at the bottom of its layer stack while passthrough is on.
+  `pvrLayerType_VST` layer, so the overlay puts one at the bottom of its layer stack while passthrough is on (over a game only while
+  the screens are shown, since the layer covers the game).
 - **Headset settings** use `PiService_Get/SetIntConfig` and `PiService_Get/SetAppFloatConfig("global", …)`
   with Pimax Play's keys: `piplay_screen_brightness`, `runtime_pixels_per_display_pixel_rate` (+
   `piplay_display_quality_level` = 3, custom), `runtime_dbg_asw_enable`, `runtime_enable_foveated_rendering`.

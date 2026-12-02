@@ -14,7 +14,7 @@
 namespace pd {
 
 namespace {
-constexpr double kLongPressSeconds = 0.7;  // hold home = recenter (like Pimax)
+constexpr double kLongPressSeconds = 0.7;  // hold home = recenter (like Pimax); shows the screens outside games
 constexpr double kTopologyCheckSeconds = 2.0;
 constexpr double kVisibleAppCheckSeconds = 0.5;
 constexpr double kSettingsSaveDelay = 1.0;
@@ -367,8 +367,10 @@ void Overlay::togglePassthrough() {
 bool Overlay::wantComposited() const { return m_visible || wantEnvironment() || wantPassthroughLayer(); }
 
 // pi_vst.exe only draws the camera view while some client submits a VST layer (the runtime reports it as
-// vst_layer_exist); Pimax's overlay does that, so we do too. Not over a game: that's the game's view.
-bool Overlay::wantPassthroughLayer() const { return m_passthroughOn && m_otherAppPid == 0; }
+// vst_layer_exist); Pimax's overlay does that, so we do too. Over a game only while the screens are shown:
+// the layer covers the game, so hiding the overlay (home) brings the game back; showing it again brings
+// the room back, as long as passthrough is still switched on.
+bool Overlay::wantPassthroughLayer() const { return m_passthroughOn && (m_otherAppPid == 0 || m_visible); }
 
 void Overlay::publishVisibility(bool force) {
     // pi_server only composites the overlay process's layers while "show_overlay" is set; Pimax's own
@@ -391,7 +393,8 @@ void Overlay::handleSystemButton(const pvrInputState& input, const pvrTrackingSt
         if (down && !m_systemLongFired[h] && now - m_systemDownAt[h] >= kLongPressSeconds) {
             m_systemLongFired[h] = true;
             recenter(tracking.HeadPose.ThePose);
-            setVisible(true, "home held");
+            // In a game, holding home is the runtime's recenter for the game: keep the overlay out of the way.
+            if (m_otherAppPid == 0) setVisible(true, "home held");
         }
         if (!down && m_systemDown[h] && !m_systemLongFired[h]) {
             setVisible(!m_visible, "home pressed");
