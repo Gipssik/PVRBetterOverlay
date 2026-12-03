@@ -1,9 +1,11 @@
 #pragma once
 
-// The "Settings" sheet that slides up above the toolbar, with three tabs:
+// The "Settings" sheet that slides up above the toolbar, with five tabs:
 //   Display: size and distance sliders, curved/flat, environment, recenter, room setup
-//   Headset: Pimax brightness, render quality, Smart Smoothing, foveated rendering
+//   Headset: speaker volume, Pimax brightness, render quality, Smart Smoothing, foveated rendering
 //   Audio:   Windows default output / input devices, and restoring the previous ones
+//   Updates: version, GitHub release check, update now / skip, automatic checks
+//   Tips:    how the controllers, the keyboard and the home button work
 // The overlay owns all values; this class lays out, hit tests and draws.
 
 #include <string>
@@ -18,6 +20,8 @@ enum class SettingsControl {
     TabDisplay,
     TabHeadset,
     TabAudio,
+    TabUpdates,
+    TabTips,
     Close,
     SizeSlider,
     DistanceSlider,
@@ -26,6 +30,8 @@ enum class SettingsControl {
     Environment,
     Recenter,
     RoomSetup,
+    HeadsetVolume,
+    HeadsetMute,
     Brightness,
     Quality,
     SmartSmoothing,
@@ -33,6 +39,11 @@ enum class SettingsControl {
     AudioOutput,  // index = device
     AudioInput,   // index = device
     AudioRestore,
+    UpdateCheck,
+    UpdateInstall,
+    UpdateSkip,
+    UpdateOpenPage,
+    UpdateAuto,
 };
 
 struct SettingsHit {
@@ -41,7 +52,7 @@ struct SettingsHit {
     bool operator==(const SettingsHit&) const = default;
 };
 
-enum class SettingsTab { Display, Headset, Audio };
+enum class SettingsTab { Display, Headset, Audio, Updates, Tips };
 
 class SettingsPanel {
 public:
@@ -60,6 +71,11 @@ public:
         bool curved = true;
         bool environment = true;
         // Headset
+        bool volumeValid = false;
+        float volume = 0.5f;
+        std::wstring volumeText;
+        bool muted = false;
+        std::wstring volumeNote;  // which device the slider controls
         bool headsetValid = false;
         float brightness = 0.5f;
         std::wstring brightnessText;
@@ -72,6 +88,19 @@ public:
         int defaultOutput = -1, defaultInput = -1;
         bool canRestore = false;
         std::wstring restoreText;
+        // Updates
+        std::wstring version;                 // running version, "0.2.0"
+        std::wstring updateLine;              // status: up to date / available / downloading / error
+        int updateTone = 0;                   // 0 neutral, 1 highlight (new version), 2 error
+        std::wstring notesTitle;
+        std::vector<std::wstring> updateNotes;
+        int updateProgress = -1;              // download percent, -1 = no bar
+        bool updateAvailable = false;
+        bool updateCanInstall = false;        // "Update now" (else "Open download page")
+        bool updateSkipped = false;
+        bool updateBusy = false;              // checking / downloading / installing
+        bool updateAuto = true;
+        std::wstring updateNote;              // why updates can't install from the headset
         bool operator==(const State&) const = default;
     };
 
@@ -96,12 +125,14 @@ private:
                     const wchar_t* note = nullptr);
     void drawButton(const D2D1_RECT_F& r, SettingsControl control, const wchar_t* icon, const wchar_t* label,
                     bool on, const State& s, int index = -1);
+    void drawUpdates(const State& s);
+    void drawTips();
     void drawDeviceList(float x, const wchar_t* title, const std::vector<std::wstring>& names, int selected,
                         SettingsControl control, const State& s);
 
     UiSurface m_surface;
     winrt::com_ptr<IDWriteTextFormat> m_tabFormat, m_labelFormat, m_valueFormat, m_buttonFormat, m_noteFormat,
-        m_iconFormat, m_listFormat, m_titleFormat;
+        m_iconFormat, m_listFormat, m_titleFormat, m_paraFormat, m_headFormat;
     State m_drawn;
     bool m_hasImage = false;
 };

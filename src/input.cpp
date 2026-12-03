@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <string>
+
+#include "log.h"
 
 namespace pd {
 
@@ -23,6 +26,22 @@ void sendMouse(DWORD flags, int data = 0) {
     in.mi.dwFlags = flags;
     in.mi.mouseData = static_cast<DWORD>(data);
     SendInput(1, &in, sizeof in);
+}
+
+std::wstring foregroundProcessName() {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    std::wstring name = L"?";
+    if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t path[MAX_PATH];
+        DWORD size = MAX_PATH;
+        if (QueryFullProcessImageNameW(p, 0, path, &size)) {
+            name = path;
+            name = name.substr(name.find_last_of(L'\\') + 1);
+        }
+        CloseHandle(p);
+    }
+    return name;
 }
 
 float applyDeadzone(float v) {
@@ -149,8 +168,18 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
         }
         const POINT pt{std::lround(m_smoothX), std::lround(m_smoothY)};
         if (pt.x != m_lastSet.x || pt.y != m_lastSet.y) {
-            SetCursorPos(pt.x, pt.y);
-            m_lastSet = pt;
+            if (SetCursorPos(pt.x, pt.y)) {
+                m_lastSet = pt;
+                if (m_cursorBlocked) LOG("pointer: cursor moves again");
+                m_cursorBlocked = false;
+            } else if (!m_cursorBlocked) {
+                // Windows refuses while an administrator window is in front (UIPI) or on the secure
+                // desktop (UAC prompt, lock screen). Keep m_lastSet so this isn't mistaken for the
+                // physical mouse taking over; retried every frame.
+                m_cursorBlocked = true;
+                LOG("pointer: Windows blocks moving the cursor (error %lu, foreground %ls)", GetLastError(),
+                    foregroundProcessName().c_str());
+            }
         }
     }
 

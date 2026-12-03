@@ -85,6 +85,8 @@ Settings Settings::load(const std::wstring& path) {
     s.recordMic = readBool(path, L"record_mic", s.recordMic);
     s.pointerPitchDeg = readFloat(path, L"pointer_pitch_deg", s.pointerPitchDeg, -90.0f, 90.0f);
     s.pointerSmoothing = readFloat(path, L"pointer_smoothing", s.pointerSmoothing, 0.0f, 0.95f);
+    s.updateCheck = readBool(path, L"update_check", s.updateCheck);
+    s.updateSkipped = readString(path, L"update_skipped");
     return s;
 }
 
@@ -108,6 +110,8 @@ void Settings::save(const std::wstring& path) const {
     WritePrivateProfileStringW(kSection, L"floor_below_eyes_m", nullptr, path.c_str());  // retired key
     writeFloat(path, L"pointer_pitch_deg", pointerPitchDeg);
     writeFloat(path, L"pointer_smoothing", pointerSmoothing);
+    writeBool(path, L"update_check", updateCheck);
+    writeString(path, L"update_skipped", updateSkipped);
 }
 
 }  // namespace pd

@@ -2,14 +2,18 @@
 
 #include <algorithm>
 #include <cwchar>
+#include <utility>
+#include <vector>
 
 namespace pd {
 
 namespace {
 // Layout in canvas pixels.
-constexpr D2D1_RECT_F kTabDisplay{40, 28, 300, 108};
-constexpr D2D1_RECT_F kTabHeadset{315, 28, 575, 108};
-constexpr D2D1_RECT_F kTabAudio{590, 28, 850, 108};
+constexpr D2D1_RECT_F kTabDisplay{40, 28, 290, 108};
+constexpr D2D1_RECT_F kTabHeadset{302, 28, 552, 108};
+constexpr D2D1_RECT_F kTabAudio{564, 28, 814, 108};
+constexpr D2D1_RECT_F kTabUpdates{826, 28, 1076, 108};
+constexpr D2D1_RECT_F kTabTips{1088, 28, 1338, 108};
 constexpr D2D1_RECT_F kCloseRect{1430, 28, 1560, 108};
 constexpr float kLabelLeft = 60, kTrackLeft = 470, kTrackRight = 1310, kValueRight = 1540;
 constexpr float kRowH = 110;
@@ -22,21 +26,54 @@ constexpr D2D1_RECT_F kFlatRect{745, 400, 1005, 460};
 constexpr D2D1_RECT_F kRecenterRect{60, 760, 480, 900};
 constexpr D2D1_RECT_F kRoomSetupRect{500, 760, 920, 900};
 
+// Headset tab rows.
+constexpr float kHsVolume = 190, kHsBrightness = 340, kHsQuality = 460, kHsSmoothing = 620, kHsFoveated = 740;
+constexpr D2D1_RECT_F kMuteRect{330, kHsVolume - 40, 420, kHsVolume + 40};
+
 // Audio tab.
 constexpr float kListLeft[2] = {50, 815}, kListW = 735, kListTop = 190, kItemH = 76;
 constexpr int kMaxItems = 7;
 constexpr D2D1_RECT_F kRestoreRect{50, 840, 560, 950};
+
+// Updates tab.
+constexpr D2D1_RECT_F kVersionRect{60, 150, 1540, 215};
+constexpr D2D1_RECT_F kUpdateLineRect{60, 220, 1540, 290};
+constexpr float kProgressY = 318;
+constexpr D2D1_RECT_F kUpdateNoteRect{60, 295, 1540, 345};
+constexpr float kNotesTop = 365, kNotesLineH = 44;
+constexpr int kMaxNoteLines = 7;
+constexpr float kUpdateButtonsTop = 745, kUpdateButtonsBottom = 840, kUpdateButtonW = 440, kUpdateButtonGap = 20;
+constexpr float kUpdateAutoRow = 910;
 
 const D2D1_COLOR_F kBackground{0.07f, 0.08f, 0.11f, 0.92f};
 const D2D1_COLOR_F kBorder{1, 1, 1, 0.08f};
 const D2D1_COLOR_F kText{0.93f, 0.94f, 0.97f, 1};
 const D2D1_COLOR_F kTextDim{0.62f, 0.66f, 0.74f, 1};
 const D2D1_COLOR_F kAccent{0.36f, 0.62f, 1.0f, 1};
+const D2D1_COLOR_F kHighlight{0.55f, 0.76f, 1.0f, 1};
+const D2D1_COLOR_F kError{1.0f, 0.55f, 0.50f, 1};
 
 bool inside(const D2D1_RECT_F& r, float x, float y) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; }
 
 D2D1_RECT_F rowRect(float y) { return {kLabelLeft - 20, y - kRowH / 2, kValueRight + 20, y + kRowH / 2}; }
 D2D1_RECT_F toggleRect(float y) { return {kTrackLeft, y - kToggleH / 2, kTrackLeft + kToggleW, y + kToggleH / 2}; }
+// The Updates tab's buttons, left to right, for the current state.
+std::vector<std::pair<SettingsControl, D2D1_RECT_F>> updateButtons(const SettingsPanel::State& s) {
+    std::vector<SettingsControl> controls;
+    if (s.updateAvailable) {
+        controls.push_back(s.updateCanInstall ? SettingsControl::UpdateInstall : SettingsControl::UpdateOpenPage);
+        if (!s.updateSkipped) controls.push_back(SettingsControl::UpdateSkip);
+    }
+    controls.push_back(SettingsControl::UpdateCheck);
+    std::vector<std::pair<SettingsControl, D2D1_RECT_F>> out;
+    float x = kLabelLeft;
+    for (const auto c : controls) {
+        out.push_back({c, {x, kUpdateButtonsTop, x + kUpdateButtonW, kUpdateButtonsBottom}});
+        x += kUpdateButtonW + kUpdateButtonGap;
+    }
+    return out;
+}
+
 D2D1_RECT_F itemRect(int column, int i) {
     const float top = kListTop + 70 + i * kItemH;
     return {kListLeft[column], top, kListLeft[column] + kListW, top + kItemH - 8};
@@ -53,6 +90,10 @@ bool SettingsPanel::initialize(pvrSessionHandle session, ID3D11Device* device, I
     m_iconFormat = m_surface.makeIconFormat(40);
     m_listFormat = m_surface.makeTextFormat(32, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     m_titleFormat = m_surface.makeTextFormat(34, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+    m_headFormat = m_surface.makeTextFormat(40, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+    m_paraFormat = m_surface.makeTextFormat(30, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
+    m_paraFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    m_paraFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     winrt::com_ptr<IDWriteInlineObject> ellipsis;
     m_surface.dwrite()->CreateEllipsisTrimmingSign(m_listFormat.get(), ellipsis.put());
     const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
@@ -71,6 +112,8 @@ SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
     if (inside(kTabDisplay, x, y)) return {SettingsControl::TabDisplay};
     if (inside(kTabHeadset, x, y)) return {SettingsControl::TabHeadset};
     if (inside(kTabAudio, x, y)) return {SettingsControl::TabAudio};
+    if (inside(kTabUpdates, x, y)) return {SettingsControl::TabUpdates};
+    if (inside(kTabTips, x, y)) return {SettingsControl::TabTips};
     if (inside(kCloseRect, x, y)) return {SettingsControl::Close};
     auto slider = [&](float row) {
         const D2D1_RECT_F r{kTrackLeft - 40, row - kRowH / 2, kTrackRight + 40, row + kRowH / 2};
@@ -87,11 +130,15 @@ SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
             if (inside(kRoomSetupRect, x, y)) return {SettingsControl::RoomSetup};
             break;
         case SettingsTab::Headset:
+            if (s.volumeValid) {
+                if (inside(kMuteRect, x, y)) return {SettingsControl::HeadsetMute};
+                if (slider(kHsVolume)) return {SettingsControl::HeadsetVolume};
+            }
             if (!s.headsetValid) break;
-            if (slider(kRow[0])) return {SettingsControl::Brightness};
-            if (slider(kRow[1])) return {SettingsControl::Quality};
-            if (inside(rowRect(kRow[2] + 40), x, y)) return {SettingsControl::SmartSmoothing};
-            if (inside(rowRect(kRow[3] + 40), x, y)) return {SettingsControl::Foveated};
+            if (slider(kHsBrightness)) return {SettingsControl::Brightness};
+            if (slider(kHsQuality)) return {SettingsControl::Quality};
+            if (inside(rowRect(kHsSmoothing), x, y)) return {SettingsControl::SmartSmoothing};
+            if (inside(rowRect(kHsFoveated), x, y)) return {SettingsControl::Foveated};
             break;
         case SettingsTab::Audio:
             for (int i = 0; i < std::min<int>(kMaxItems, static_cast<int>(s.outputs.size())); ++i) {
@@ -102,6 +149,15 @@ SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
             }
             if (s.canRestore && inside(kRestoreRect, x, y)) return {SettingsControl::AudioRestore};
             break;
+        case SettingsTab::Updates:
+            if (!s.updateBusy) {
+                for (const auto& [control, r] : updateButtons(s)) {
+                    if (inside(r, x, y)) return {control};
+                }
+            }
+            if (inside(rowRect(kUpdateAutoRow), x, y)) return {SettingsControl::UpdateAuto};
+            break;
+        case SettingsTab::Tips: break;
     }
     return {};
 }
@@ -112,6 +168,8 @@ void SettingsPanel::drawTab(SettingsControl control, const wchar_t* label, bool 
     const D2D1_RECT_F r = control == SettingsControl::TabDisplay   ? kTabDisplay
                           : control == SettingsControl::TabHeadset ? kTabHeadset
                           : control == SettingsControl::TabAudio   ? kTabAudio
+                          : control == SettingsControl::TabUpdates ? kTabUpdates
+                          : control == SettingsControl::TabTips    ? kTabTips
                                                                    : kCloseRect;
     const bool hover = s.hover.control == control;
     if (active || hover) {
@@ -250,6 +308,8 @@ void SettingsPanel::draw(const State& s) {
     drawTab(SettingsControl::TabDisplay, L"Display", s.tab == SettingsTab::Display, s);
     drawTab(SettingsControl::TabHeadset, L"Headset", s.tab == SettingsTab::Headset, s);
     drawTab(SettingsControl::TabAudio, L"Audio", s.tab == SettingsTab::Audio, s);
+    drawTab(SettingsControl::TabUpdates, L"Updates", s.tab == SettingsTab::Updates, s);
+    drawTab(SettingsControl::TabTips, L"Tips", s.tab == SettingsTab::Tips, s);
     drawTab(SettingsControl::Close, L"Close", false, s);
     brush->SetColor({1, 1, 1, 0.08f});
     d2d->FillRectangle({40, 128, kWidth - 40.0f, 131}, brush);
@@ -269,23 +329,40 @@ void SettingsPanel::draw(const State& s) {
             break;
         }
         case SettingsTab::Headset: {
+            if (s.volumeValid) {
+                drawSlider(kHsVolume, SettingsControl::HeadsetVolume, L"Volume", s.muted ? 0.0f : s.volume,
+                           s.muted ? std::wstring(L"Muted") : s.volumeText, s);
+                // Speaker / muted speaker button between the label and the track.
+                const bool hover = s.hover.control == SettingsControl::HeadsetMute;
+                const bool pressed = s.pressed.control == SettingsControl::HeadsetMute;
+                D2D1_COLOR_F fill{1, 1, 1, hover ? 0.16f : 0.08f};
+                if (s.muted) fill = {kAccent.r, kAccent.g, kAccent.b, hover ? 0.38f : 0.28f};
+                if (pressed) fill = {kAccent.r, kAccent.g, kAccent.b, 0.55f};
+                brush->SetColor(fill);
+                d2d->FillRoundedRectangle({kMuteRect, 20, 20}, brush);
+                brush->SetColor(kText);
+                d2d->DrawText(s.muted ? L"\uE74F" : L"\uE767", 1, m_iconFormat.get(), kMuteRect, brush);  // Mute / Volume
+                brush->SetColor(kTextDim);
+                d2d->DrawText(s.volumeNote.c_str(), static_cast<UINT32>(s.volumeNote.size()), m_noteFormat.get(),
+                              {kTrackLeft, kHsVolume + 34, kValueRight, kHsVolume + 74}, brush);
+            }
             if (!s.headsetValid) {
                 brush->SetColor(kTextDim);
                 const wchar_t* msg = L"Pimax service not available. Is Pimax Play running?";
-                d2d->DrawText(msg, static_cast<UINT32>(wcslen(msg)), m_labelFormat.get(), {kLabelLeft, 300, kWidth - 60.0f, 400},
-                              brush);
+                d2d->DrawText(msg, static_cast<UINT32>(wcslen(msg)), m_labelFormat.get(),
+                              {kLabelLeft, kHsBrightness - 40, kWidth - 60.0f, kHsBrightness + 60}, brush);
                 break;
             }
-            drawSlider(kRow[0], SettingsControl::Brightness, L"Brightness", s.brightness, s.brightnessText, s);
-            drawSlider(kRow[1], SettingsControl::Quality, L"Render quality", s.quality, s.qualityText, s);
+            drawSlider(kHsBrightness, SettingsControl::Brightness, L"Brightness", s.brightness, s.brightnessText, s);
+            drawSlider(kHsQuality, SettingsControl::Quality, L"Render quality", s.quality, s.qualityText, s);
             brush->SetColor(kTextDim);
             const wchar_t* note = L"Render quality applies to games started afterwards.";
             d2d->DrawText(note, static_cast<UINT32>(wcslen(note)), m_noteFormat.get(),
-                          {kTrackLeft, kRow[1] + 34, kValueRight, kRow[1] + 74}, brush);
-            drawToggle(kRow[2] + 40, SettingsControl::SmartSmoothing, L"Smart Smoothing", s.smartSmoothing, s);
-            drawToggle(kRow[3] + 40, SettingsControl::Foveated, L"Foveated rendering", s.foveated, s);
+                          {kTrackLeft, kHsQuality + 34, kValueRight, kHsQuality + 74}, brush);
+            drawToggle(kHsSmoothing, SettingsControl::SmartSmoothing, L"Smart Smoothing", s.smartSmoothing, s);
+            drawToggle(kHsFoveated, SettingsControl::Foveated, L"Foveated rendering", s.foveated, s);
             brush->SetColor(kTextDim);
-            const wchar_t* scope = L"Pimax Play's global defaults; per-game profiles can override them.";
+            const wchar_t* scope = L"Brightness and below: Pimax Play's global defaults; per-game profiles can override them.";
             d2d->DrawText(scope, static_cast<UINT32>(wcslen(scope)), m_noteFormat.get(), {kLabelLeft, 880, kValueRight, 930},
                           brush);
             break;
@@ -306,7 +383,116 @@ void SettingsPanel::draw(const State& s) {
             }
             break;
         }
+        case SettingsTab::Updates: drawUpdates(s); break;
+        case SettingsTab::Tips: drawTips(); break;
     }
+}
+
+void SettingsPanel::drawUpdates(const State& s) {
+    auto* d2d = m_surface.d2d();
+    auto* brush = m_surface.brush();
+    const std::wstring title = L"PVRBetterOverlay " + s.version;
+    brush->SetColor(kText);
+    d2d->DrawText(title.c_str(), static_cast<UINT32>(title.size()), m_headFormat.get(), kVersionRect, brush);
+    brush->SetColor(s.updateTone == 1 ? kHighlight : s.updateTone == 2 ? kError : kTextDim);
+    d2d->DrawText(s.updateLine.c_str(), static_cast<UINT32>(s.updateLine.size()), m_labelFormat.get(), kUpdateLineRect, brush);
+
+    if (s.updateProgress >= 0) {
+        const float left = kLabelLeft, right = kValueRight;
+        brush->SetColor({1, 1, 1, 0.16f});
+        d2d->FillRoundedRectangle({{left, kProgressY - 7, right, kProgressY + 7}, 7, 7}, brush);
+        brush->SetColor(kAccent);
+        const float fill = left + (right - left) * std::clamp(s.updateProgress, 0, 100) / 100.0f;
+        d2d->FillRoundedRectangle({{left, kProgressY - 7, std::max(fill, left + 14), kProgressY + 7}, 7, 7}, brush);
+    } else if (!s.updateNote.empty()) {
+        brush->SetColor(kTextDim);
+        d2d->DrawText(s.updateNote.c_str(), static_cast<UINT32>(s.updateNote.size()), m_noteFormat.get(), kUpdateNoteRect,
+                      brush);
+    }
+
+    if (!s.updateNotes.empty()) {
+        brush->SetColor(kText);
+        d2d->DrawText(s.notesTitle.c_str(), static_cast<UINT32>(s.notesTitle.size()), m_titleFormat.get(),
+                      {kLabelLeft, kNotesTop, kValueRight, kNotesTop + 56}, brush);
+        brush->SetColor(kTextDim);
+        const int count = std::min<int>(kMaxNoteLines, static_cast<int>(s.updateNotes.size()));
+        for (int i = 0; i < count; ++i) {
+            const float top = kNotesTop + 60 + i * kNotesLineH;
+            const auto& line = s.updateNotes[i];
+            d2d->DrawText(line.c_str(), static_cast<UINT32>(line.size()), m_listFormat.get(),
+                          {kLabelLeft + 10, top, kValueRight, top + kNotesLineH}, brush);
+        }
+    }
+
+    for (const auto& [control, r] : updateButtons(s)) {
+        const wchar_t* label = control == SettingsControl::UpdateInstall    ? L"Update now"
+                               : control == SettingsControl::UpdateOpenPage ? L"Open download page"
+                               : control == SettingsControl::UpdateSkip     ? L"Skip this version"
+                               : s.updateAvailable                          ? L"Check again"
+                                                                            : L"Check now";
+        const bool primary = control == SettingsControl::UpdateInstall || control == SettingsControl::UpdateOpenPage;
+        if (s.updateBusy) {
+            brush->SetColor({1, 1, 1, 0.04f});
+            d2d->FillRoundedRectangle({r, 22, 22}, brush);
+            brush->SetColor({kTextDim.r, kTextDim.g, kTextDim.b, 0.5f});
+            d2d->DrawText(label, static_cast<UINT32>(wcslen(label)), m_buttonFormat.get(), r, brush);
+        } else {
+            drawButton(r, control, nullptr, label, primary, s);
+        }
+    }
+    drawToggle(kUpdateAutoRow, SettingsControl::UpdateAuto, L"Check automatically", s.updateAuto, s,
+               L"Looks for new releases on GitHub");
+}
+
+void SettingsPanel::drawTips() {
+    auto* d2d = m_surface.d2d();
+    auto* brush = m_surface.brush();
+    struct Section {
+        const wchar_t* title;
+        std::vector<const wchar_t*> lines;
+    };
+    const Section left[] = {
+        {L"Keyboard",
+         {L"Pull the trigger on a key to press it; keep holding to hold it (letters and arrows repeat).",
+          L"One capital: pull the trigger on Shift, move to the letter, let go. Works with Ctrl / Alt too.",
+          L"Click the stick on a key to latch it down; click it again to let go. Latch Ctrl and Shift, "
+          L"then press Esc for Ctrl+Shift+Esc.",
+          L"The globe key switches to the next input language (like Win+Space).",
+          L"Latched keys let go when the keyboard closes or the overlay hides."}},
+    };
+    const Section right[] = {
+        {L"Controllers",
+         {L"Point + trigger: click and drag. B / Y: right click. Stick: scroll.",
+          L"Grip + stick up / down: resize all screens. Grip + stick left / right: closer / farther.",
+          L"Moving the physical mouse takes the cursor; turning the controller or clicking takes it back.",
+          L"While an administrator window is in front, Windows keeps the cursor and keys from the overlay. "
+          L"Click another window with the mouse."}},
+        {L"Home button", {L"Press: show / hide the overlay. Hold: recenter the screens in front of you."}},
+    };
+    auto column = [&](const Section* sections, size_t count, float x0, float x1) {
+        float y = 160;
+        for (size_t i = 0; i < count; ++i) {
+            brush->SetColor(kHighlight);
+            const auto* title = sections[i].title;
+            d2d->DrawText(title, static_cast<UINT32>(wcslen(title)), m_headFormat.get(), {x0, y, x1, y + 56}, brush);
+            y += 66;
+            for (const wchar_t* line : sections[i].lines) {
+                winrt::com_ptr<IDWriteTextLayout> layout;
+                m_surface.dwrite()->CreateTextLayout(line, static_cast<UINT32>(wcslen(line)), m_paraFormat.get(),
+                                                     x1 - x0 - 34, 600, layout.put());
+                DWRITE_TEXT_METRICS m{};
+                layout->GetMetrics(&m);
+                brush->SetColor(kAccent);
+                d2d->FillEllipse({{x0 + 9, y + 21}, 6, 6}, brush);
+                brush->SetColor(kText);
+                d2d->DrawTextLayout({x0 + 34, y}, layout.get(), brush);
+                y += m.height + 22;
+            }
+            y += 26;
+        }
+    };
+    column(left, std::size(left), 60, 760);
+    column(right, std::size(right), 840, 1540);
 }
 
 bool SettingsPanel::update(const State& state) {

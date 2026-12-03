@@ -19,6 +19,7 @@
 #include "eyelayer.h"
 #include "games.h"
 #include "gamespanel.h"
+#include "keyboardpanel.h"
 #include "models.h"
 #include "audio.h"
 #include "panel.h"
@@ -290,6 +291,8 @@ int runPanelPreview(const std::wstring& outDir) {
     busy.record = RecordUiState::Recording;
     busy.recordSeconds = 83;
     busy.shot = ShotUiState::Saved;
+    busy.keyboardOpen = true;
+    busy.updateBadge = true;
     const std::pair<const wchar_t*, Panel::State> states[] = {{L"panel_idle", idle}, {L"panel_busy", busy}};
     for (const auto& [name, state] : states) {
         ID3D11Texture2D* tex = panel.drawPreview(state);
@@ -307,6 +310,10 @@ int runPanelPreview(const std::wstring& outDir) {
     ss.distanceText = L"1.4 m";
     ss.hover = {SettingsControl::Recenter};
     ss.headsetValid = true;
+    ss.volumeValid = true;
+    ss.volume = 0.42f;
+    ss.volumeText = L"42%";
+    ss.volumeNote = L"Pimax (NVIDIA High Definition Audio)";
     ss.brightness = 0.75f;
     ss.brightnessText = L"75";
     ss.quality = 0.35f;
@@ -324,13 +331,57 @@ int runPanelPreview(const std::wstring& outDir) {
     }
     ss.canRestore = true;
     ss.restoreText = L"Output: Speakers\nInput: Microphone";
+    ss.version = L"0.2.0";
+    ss.updateAvailable = true;
+    ss.updateCanInstall = true;
+    ss.updateTone = 1;
+    ss.updateLine = L"Version 0.3.0 is available";
+    ss.notesTitle = L"What's new in 0.3.0";
+    ss.updateNotes = {L"What's Changed", L"• Virtual keyboard with latching keys", L"• Updates from GitHub"};
     const std::pair<const wchar_t*, SettingsTab> tabs[] = {
-        {L"settings_display", SettingsTab::Display}, {L"settings_headset", SettingsTab::Headset}, {L"settings_audio", SettingsTab::Audio}};
+        {L"settings_display", SettingsTab::Display}, {L"settings_headset", SettingsTab::Headset},
+        {L"settings_audio", SettingsTab::Audio},     {L"settings_updates", SettingsTab::Updates},
+        {L"settings_tips", SettingsTab::Tips}};
     for (const auto& [name, tab] : tabs) {
         ss.tab = tab;
         ID3D11Texture2D* tex = settings.drawPreview(ss);
         saveTextureBmp(device.get(), ctx.get(), tex, {SettingsPanel::kWidth, SettingsPanel::kHeight}, outDir + L"\\" + name + L".bmp");
     }
+    // Updates tab while downloading, and for a developer build.
+    ss.tab = SettingsTab::Updates;
+    ss.updateLine = L"Downloading 0.3.0… 42%";
+    ss.updateProgress = 42;
+    ss.updateBusy = true;
+    saveTextureBmp(device.get(), ctx.get(), settings.drawPreview(ss), {SettingsPanel::kWidth, SettingsPanel::kHeight},
+                   outDir + L"\\settings_updates_busy.bmp");
+    ss.updateProgress = -1;
+    ss.updateBusy = false;
+    ss.updateAvailable = false;
+    ss.updateNotes.clear();
+    ss.updateTone = 0;
+    ss.updateLine = L"Up to date · checked at 14:02";
+    ss.updateNote = L"Developer build in D:\\src\\bin: update it with scripts\\deploy.ps1.";
+    saveTextureBmp(device.get(), ctx.get(), settings.drawPreview(ss), {SettingsPanel::kWidth, SettingsPanel::kHeight},
+                   outDir + L"\\settings_updates_dev.bmp");
+
+    // Keyboard: Ctrl and Shift latched, a key under the laser, one held by a trigger.
+    KeyboardPanel keyboard;
+    if (!keyboard.initialize(nullptr, device.get(), ctx.get())) return 1;
+    KeyboardPanel::State ks;
+    ks.keys.assign(keyboardKeys().size(), 0);
+    for (size_t i = 0; i < keyboardKeys().size(); ++i) {
+        const auto vk = keyboardKeys()[i].vk;
+        if (vk == VK_LCONTROL || vk == VK_LSHIFT) ks.keys[i] = KeyboardPanel::kLatched | KeyboardPanel::kDown;
+        if (vk == VK_ESCAPE) ks.keys[i] = KeyboardPanel::kHover | KeyboardPanel::kDown;
+        if (vk == 'K') ks.keys[i] = KeyboardPanel::kHover;
+    }
+    ks.shift = true;
+    saveTextureBmp(device.get(), ctx.get(), keyboard.drawPreview(ks), {KeyboardPanel::kWidth, KeyboardPanel::kHeight},
+                   outDir + L"\\keyboard_shift.bmp");
+    ks = {};
+    ks.keys.assign(keyboardKeys().size(), 0);
+    saveTextureBmp(device.get(), ctx.get(), keyboard.drawPreview(ks), {KeyboardPanel::kWidth, KeyboardPanel::kHeight},
+                   outDir + L"\\keyboard_idle.bmp");
 
     // Games sheet with the real library (covers download into the cache on first use).
     GameLibrary library;
@@ -482,6 +533,15 @@ int runProbe() {
         for (const char* key : {"launcher_default_mode", "enable_pvr_home", "active_client_pid", "overlay_pid",
                                 "display_blank", "screen_off_timeout_second", "standby_timeout_min"}) {
             LOG("probe: int config %s = %d", key, pvr_getIntConfig(session, key, -12345));
+        }
+        for (const auto prop : {pvrTrackedDeviceProp_Audio_PlaybackDeviceId_String, pvrTrackedDeviceProp_Audio_RecordingDeviceId_String}) {
+            char buf[512] = {};
+            const int n = pvr_getTrackedDeviceStringProperty(session, pvrTrackedDevice_HMD, prop, buf, sizeof buf);
+            LOG("probe: audio prop %d -> %d '%s'", static_cast<int>(prop), n, buf);
+        }
+        for (const char* key : {"support_hmd_volume_adjust", "volume", "hmd_volume", "audio_volume", "speaker_volume"}) {
+            LOG("probe: config %s = int %d / float %.3f", key, pvr_getIntConfig(session, key, -12345),
+                pvr_getFloatConfig(session, key, -12345.0f));
         }
         pvr_destroySession(session);
     }

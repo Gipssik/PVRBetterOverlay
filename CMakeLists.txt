@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(PVRBetterOverlay VERSION 0.1.1 LANGUAGES CXX RC)
+project(PVRBetterOverlay VERSION 0.2.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,7 +10,7 @@ set(PD_COMMON_DEFS NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 set(PD_COMMON_OPTS /W4 /permissive- /EHsc /utf-8 /Zc:__cplusplus /external:W0)
 
 # Pure math/layout code, no Windows or PVR dependencies, so it can be unit tested.
-add_library(overlay_core STATIC src/layout.cpp src/idle.cpp)
+add_library(overlay_core STATIC src/layout.cpp src/idle.cpp src/updatecore.cpp src/keyboardlayout.cpp)
 target_include_directories(overlay_core PUBLIC src)
 target_compile_options(overlay_core PRIVATE ${PD_COMMON_OPTS})
 
@@ -22,6 +22,8 @@ add_executable(overlay WIN32
     src/games.cpp
     src/gamespanel.cpp
     src/input.cpp
+    src/keyboardpanel.cpp
+    src/keyinjector.cpp
     src/models.cpp
     src/panel.cpp
     src/recorder.cpp
@@ -32,6 +34,7 @@ add_executable(overlay WIN32
     src/settings.cpp
     src/diagnostics.cpp
     src/texutil.cpp
+    src/updater.cpp
     src/version.rc)
 # pi_server.exe launches "<Runtime>\pi_overlay.exe" and the PVR client treats that process as the overlay,
 # so the binary has to carry that name.
@@ -41,7 +44,7 @@ target_compile_definitions(overlay PRIVATE ${PD_COMMON_DEFS} PD_VERSION="${PROJE
     PD_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} PD_VERSION_MINOR=${PROJECT_VERSION_MINOR} PD_VERSION_PATCH=${PROJECT_VERSION_PATCH})
 # C4505: PVR_API.h defines every API function as static inline.
 target_compile_options(overlay PRIVATE ${PD_COMMON_OPTS} /wd4505)
-target_link_libraries(overlay PRIVATE overlay_core d3d11 dxgi d3dcompiler d2d1 dwrite windowscodecs urlmon mfplat mfreadwrite mfuuid propsys windowsapp shell32 ole32 advapi32)
+target_link_libraries(overlay PRIVATE overlay_core d3d11 dxgi d3dcompiler d2d1 dwrite windowscodecs urlmon mfplat mfreadwrite mfuuid propsys windowsapp shell32 ole32 advapi32 winhttp bcrypt version)
 
 enable_testing()
 add_executable(layout_test tests/layout_test.cpp)
@@ -52,3 +55,7 @@ add_executable(idle_test tests/idle_test.cpp)
 target_link_libraries(idle_test PRIVATE overlay_core)
 target_compile_options(idle_test PRIVATE ${PD_COMMON_OPTS})
 add_test(NAME idle_test COMMAND idle_test)
+add_executable(updatecore_test tests/updatecore_test.cpp)
+target_link_libraries(updatecore_test PRIVATE overlay_core)
+target_compile_options(updatecore_test PRIVATE ${PD_COMMON_OPTS})
+add_test(NAME updatecore_test COMMAND updatecore_test)

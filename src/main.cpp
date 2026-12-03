@@ -10,6 +10,7 @@
 #include "log.h"
 #include "overlay.h"
 #include "recorder.h"
+#include "updater.h"
 
 namespace {
 bool isElevated() {
@@ -57,11 +58,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (mode == L"--crop-eye") return pd::cropRightEye(arg, arg2) ? 0 : 1;
         if (mode == L"--games") return pd::runGamesList(arg);
         if (mode == L"--extract-frames") return pd::runExtractFrames(arg, arg2);
+        if (mode == L"--check-update") return pd::Updater::runCheck();
+        if (mode == L"--update-now") return pd::Updater::runCheck(true);
         if (!mode.empty()) {
             // Never fall through to overlay mode by accident: a second overlay would connect to the runtime.
             LOG("unknown option %ls, exiting", mode.c_str());
             return 64;
         }
+
+        // Finishes (or rolls back) an update installed by the previous run.
+        if (!pd::Updater::startup()) return 3;
 
         pd::Overlay overlay;
         if (!overlay.initialize()) {

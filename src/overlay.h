@@ -17,10 +17,13 @@
 #include "games.h"
 #include "audio.h"
 #include "idle.h"
+#include "keyboardpanel.h"
+#include "keyinjector.h"
 #include "panel.h"
 #include "recorder.h"
 #include "settings.h"
 #include "settingspanel.h"
+#include "updater.h"
 
 namespace pd {
 
@@ -89,12 +92,17 @@ private:
     // UI
     PanelTarget computePanelTarget(const std::vector<QuadPlacement>& placements, const std::vector<size_t>& shown) const;
     PanelTarget computeSheetTarget(const PanelTarget& toolbar) const;
+    PanelTarget computeKeyboardTarget(const PanelTarget& toolbar) const;
     void openSheet(Sheet sheet);
+    void setKeyboardOpen(bool open);
     void updateUi(const PanelTarget& sheet, const pvrInputState& input, const pvrPosef& head, float dt, double now);
+    void updateKeyboardInput(const PanelTarget& keyboard, const pvrInputState& input, double now);
     void activateSetting(const SettingsHit& hit, const pvrPosef& head, double now);
     Panel::State panelState() const;
     GamesPanel::State gamesState() const;
     SettingsPanel::State settingsState() const;
+    KeyboardPanel::State keyboardState() const;
+    bool updateBadge() const;
 
     // Actions and status
     void pollPassthrough(double now);
@@ -103,6 +111,7 @@ private:
     void toggleRecording();
     void setAudioDefault(bool output, int index);
     void restoreAudio();
+    void refreshHeadsetVolume();
 
     pvrEnvHandle m_env = nullptr;
     pvrSessionHandle m_session = nullptr;
@@ -163,6 +172,23 @@ private:
     SettingsTab m_settingsTab = SettingsTab::Display;
     AudioDevices m_audio;
     double m_nextAudioRefresh = 0;
+    HeadsetVolume m_headsetVolume;
+    double m_nextVolumeRefresh = 0;
+
+    // Virtual keyboard below the toolbar.
+    KeyboardPanel m_keyboardPanel;
+    bool m_keyboardPanelOk = false;
+    bool m_keyboardOpen = false;
+    float m_keyboardAnim = 0;  // 0 closed .. 1 open
+    KeyInjector m_keys;
+    bool m_stickDown[2] = {};
+    uintptr_t m_keyboardLayout = 0;  // foreground window's input language (HKL), for the labels
+    bool m_capsOn = false;
+    double m_nextKeyboardLayoutCheck = 0;
+
+    // GitHub releases (Settings > Updates).
+    Updater m_updater;
+    bool m_updateConfirmed = false;
 
     bool m_theater = false;
     ControllerModel m_controllers[2];

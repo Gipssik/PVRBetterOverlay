@@ -1,6 +1,7 @@
 #include "audio.h"
 
 #include <windows.h>
+#include <endpointvolume.h>
 #include <mmdeviceapi.h>
 #include <propkeydef.h>
 #include <propvarutil.h>
@@ -45,6 +46,18 @@ std::wstring deviceId(IMMDevice* device) {
     return out;
 }
 
+std::wstring friendlyName(IMMDevice* device) {
+    std::wstring name;
+    winrt::com_ptr<IPropertyStore> props;
+    if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, props.put()))) {
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) name = pv.pwszVal;
+        PropVariantClear(&pv);
+    }
+    return name;
+}
+
 std::vector<AudioDevice> list(IMMDeviceEnumerator* e, EDataFlow flow) {
     std::vector<AudioDevice> out;
     winrt::com_ptr<IMMDeviceCollection> devices;
@@ -56,13 +69,7 @@ std::vector<AudioDevice> list(IMMDeviceEnumerator* e, EDataFlow flow) {
         if (FAILED(devices->Item(i, device.put()))) continue;
         AudioDevice d;
         d.id = deviceId(device.get());
-        winrt::com_ptr<IPropertyStore> props;
-        if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, props.put()))) {
-            PROPVARIANT pv;
-            PropVariantInit(&pv);
-            if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) d.name = pv.pwszVal;
-            PropVariantClear(&pv);
-        }
+        d.name = friendlyName(device.get());
         if (d.name.empty()) d.name = d.id;
         out.push_back(std::move(d));
     }
@@ -133,6 +140,71 @@ bool AudioDevices::restore(const AudioDefaults& previous) {
     LOG("audio: restored output %ls / input %ls", nameOf(previous.output[0]).c_str(), nameOf(previous.input[0]).c_str());
     refresh();
     return true;
+}
+
+struct HeadsetVolume::Impl {
+    winrt::com_ptr<IAudioEndpointVolume> volume;
+    std::wstring id;  // device the volume belongs to
+};
+
+HeadsetVolume::HeadsetVolume() : m_impl(new Impl) {}
+HeadsetVolume::~HeadsetVolume() { delete m_impl; }
+
+void HeadsetVolume::refresh(const std::wstring& deviceId) {
+    auto e = enumerator();
+    if (!e) return;
+    // Which device: the runtime's, if Windows knows it and it's active; else the default output.
+    winrt::com_ptr<IMMDevice> device;
+    bool fallback = false;
+    DWORD state = 0;
+    if (deviceId.empty() || FAILED(e->GetDevice(deviceId.c_str(), device.put())) || FAILED(device->GetState(&state)) ||
+        state != DEVICE_STATE_ACTIVE) {
+        device = nullptr;
+        fallback = true;
+        e->GetDefaultAudioEndpoint(eRender, eConsole, device.put());
+    }
+    const std::wstring id = pd::deviceId(device.get());
+    if (id != m_impl->id || !m_impl->volume) {
+        m_impl->volume = nullptr;
+        m_impl->id = id;
+        m_name.clear();
+        if (device) {
+            const HRESULT hr = device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, m_impl->volume.put_void());
+            if (FAILED(hr)) LOG("audio: headset volume unavailable (0x%08lx)", hr);
+            m_name = friendlyName(device.get());
+        }
+        if (id != m_requested || fallback != m_fallback) {
+            LOG("audio: headset volume controls %ls%s", m_name.empty() ? L"(none)" : m_name.c_str(),
+                fallback ? " (the Windows default output; the runtime reports no headset device)" : "");
+        }
+        m_requested = id;
+    }
+    m_fallback = fallback;
+    m_valid = false;
+    if (!m_impl->volume) return;
+    float level = 0;
+    BOOL muted = FALSE;
+    if (FAILED(m_impl->volume->GetMasterVolumeLevelScalar(&level)) || FAILED(m_impl->volume->GetMute(&muted))) {
+        m_impl->volume = nullptr;  // device went away; next refresh looks again
+        return;
+    }
+    m_level = level;
+    m_muted = muted != FALSE;
+    m_valid = true;
+}
+
+void HeadsetVolume::setLevel(float level) {
+    if (!m_impl->volume) return;
+    level = level < 0 ? 0 : level > 1 ? 1 : level;
+    if (SUCCEEDED(m_impl->volume->SetMasterVolumeLevelScalar(level, nullptr))) {
+        m_level = level;
+        // Turning the volume up unmutes, like the Windows volume flyout.
+        if (m_muted && level > 0 && SUCCEEDED(m_impl->volume->SetMute(FALSE, nullptr))) m_muted = false;
+    }
+}
+
+void HeadsetVolume::setMuted(bool muted) {
+    if (m_impl->volume && SUCCEEDED(m_impl->volume->SetMute(muted, nullptr))) m_muted = muted;
 }
 
 }  // namespace pd

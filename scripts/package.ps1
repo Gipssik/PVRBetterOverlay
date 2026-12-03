@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-  Build the release zip: dist\PVRBetterOverlay-<version>.zip with pi_overlay.exe, the install/uninstall
-  scripts, README and LICENSE. Expects a Release build in build\Release (deploy.ps1 or CI makes one).
+  Build the release files in dist\: PVRBetterOverlay-<version>.zip (pi_overlay.exe, the install / uninstall /
+  repair scripts, README and LICENSE), plus pi_overlay.exe and pi_overlay.exe.sha256, which the in-headset
+  updater downloads. Expects a Release build in build\Release (deploy.ps1 or CI makes one).
 #>
 param([string]$BuildDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'build\Release'))
 $ErrorActionPreference = 'Stop'
@@ -19,7 +20,7 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
 Copy-Item $exe $stage
-foreach ($f in 'install.cmd', 'uninstall.cmd', 'install.ps1', 'uninstall.ps1', 'common.ps1') {
+foreach ($f in 'install.cmd', 'uninstall.cmd', 'install.ps1', 'uninstall.ps1', 'repair.ps1', 'common.ps1') {
     Copy-Item (Join-Path $PSScriptRoot $f) $stage
 }
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE.txt')
@@ -29,4 +30,14 @@ $zip = Join-Path $dist "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $stage -DestinationPath $zip
 Write-Host "Packaged $zip"
-if ($env:GITHUB_OUTPUT) { "zip=$zip" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT }
+
+# The updater's assets: the bare exe and its SHA-256 ("<hash>  pi_overlay.exe", like sha256sum).
+$distExe = Join-Path $dist 'pi_overlay.exe'
+Copy-Item $exe $distExe -Force
+$hash = (Get-FileHash -LiteralPath $distExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$sha = "$distExe.sha256"
+[IO.File]::WriteAllText($sha, "$hash  pi_overlay.exe`n")
+Write-Host "Update assets: $distExe ($hash)"
+if ($env:GITHUB_OUTPUT) {
+    "zip=$zip", "exe=$distExe", "sha=$sha" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+}

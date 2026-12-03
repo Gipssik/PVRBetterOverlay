@@ -19,6 +19,9 @@ like the original, draws it over games and sends the home button to it.
   from the desktop pixels. Sizes and positions match Windows' arrangement; curved (wraps around you) or flat.
 - **Mouse with your controllers**: point and pull the trigger to click and drag, stick to scroll, B / Y
   for right click. The physical mouse keeps working alongside.
+- **Virtual keyboard**: a full keyboard below the toolbar. Keys can be held with the trigger or latched with
+  a stick click, so shortcuts like Ctrl+Shift+Esc work; slide from Shift to a letter for one capital. Key
+  labels follow your Windows input language, and a globe key switches it.
 - **Games**: your Pimax Play library with covers. Games start the same way Pimax Play's Play button
   starts them, so per-game profiles still apply.
 - **Theater mode**: just the primary screen, big and far away, with dimmed scenery.
@@ -30,6 +33,8 @@ like the original, draws it over games and sends the home button to it.
 - **Environment**: calm "above the clouds" scenery while no game is running.
 - **Screen off when idle**: the headset display turns off after Pimax's timeout (2 min by default)
   without movement, like with Pimax's own overlay.
+- **Updates from the headset**: new releases show up in Settings > Updates; "Update now" installs them
+  without leaving VR.
 
 | Games library | Settings |
 |---|---|
@@ -45,17 +50,33 @@ like the original, draws it over games and sends the home button to it.
 2. Double-click **`install.cmd`** and allow the administrator prompt (Pimax's folder is protected).
 3. Put the headset on. The overlay restarts by itself within a few seconds.
 
-The installer keeps Pimax's original overlay as `pi_overlay.pimax.exe` next to it, so nothing is lost.
+What the installer does:
 
-**After a Pimax Play update:** an update can put Pimax's own overlay back. Run `install.cmd` again; it
-picks up the new original as the backup.
+- copies `pi_overlay.exe` to `%LOCALAPPDATA%\PVRBetterOverlay\app` and makes Pimax's
+  `Runtime\pi_overlay.exe` a link to it, so updates need no administrator rights later;
+- keeps Pimax's original overlay as `pi_overlay.pimax.exe` next to it, **and** archives every distinct
+  Pimax original it sees (by SHA-256) in `%ProgramData%\PVRBetterOverlay\originals`, which is never
+  cleaned up automatically. It refuses to touch any file it doesn't recognize as either PVRBetterOverlay
+  or Pimax's overlay;
+- registers a small scheduled task, **PVRBetterOverlay Repair** (runs as SYSTEM at startup, at logon and
+  every 10 minutes): if a Pimax Play update puts Pimax's own overlay back, the task archives that new
+  original and links PVRBetterOverlay in again. Its log is `%ProgramData%\PVRBetterOverlay\maintenance.log`.
 
-**Update:** extract the new release and run its `install.cmd`. Your settings are kept.
+**Updating:** the overlay checks GitHub for new releases in the background (shortly after it starts, then
+every 6 hours; turn it off in Settings > Updates). When one is out, the Settings button gets a blue dot and
+Settings > Updates shows what's new with **Update now** and **Skip this version**. Updating downloads the
+new `pi_overlay.exe`, checks its SHA-256 and version, swaps it in and restarts the overlay (a few seconds).
+If the new version fails to start three times in a row, the previous one comes back by itself. Installing a
+newer release zip with `install.cmd` works too; settings are kept.
+
+Installed with 0.1.x? Run `install.cmd` from this release once; in-headset updates work from then on.
 
 ## Uninstall
 
-Double-click **`uninstall.cmd`** (from the release folder) and allow the administrator prompt. It puts
-Pimax's original overlay back and restarts it. To remove settings and logs too, delete
+Double-click **`uninstall.cmd`** (from the release folder, or the copy in `%ProgramData%\PVRBetterOverlay`)
+and allow the administrator prompt. It puts Pimax's original overlay back (from `pi_overlay.pimax.exe`, or
+from the archive if that's gone), restarts it, and removes the repair task and the app folder. The archive
+of Pimax's originals is kept; `uninstall.ps1 -Purge` removes it too. To remove settings and logs, delete
 `%LOCALAPPDATA%\PVRBetterOverlay`.
 
 Prefer PowerShell? `install.ps1` / `uninstall.ps1` in an administrator PowerShell do the same thing.
@@ -76,11 +97,26 @@ The hand that last pulled its trigger drives the cursor. Moving the physical mou
 to it (the laser dims); the controller takes over again when you turn it more than ~4° or click with it.
 The screens come back automatically when a game exits.
 
-**Toolbar** (below the screens): **Games** · **Theater** · **Passthrough** | **Screenshot** · **Record** |
-**Calibrate** · **Settings**, and a clock.
+**Toolbar** (below the screens): **Games** · **Theater** · **Passthrough** · **Keyboard** | **Screenshot** ·
+**Record** | **Calibrate** · **Settings**, and a clock.
 
 - **Games** slides up the library: point + trigger on a cover launches it, the stick scrolls.
 - **Theater**: only the primary screen, bigger and farther away (its own size and distance).
+- **Keyboard** opens a keyboard below the toolbar:
+  - point at a key and pull the trigger to press it; it stays down while the trigger is held (letters,
+    arrows and Backspace repeat);
+  - **click the stick** on a key to latch it down, click it again (stick or trigger) to let go. Latch Ctrl
+    and Shift, then press Esc for Ctrl+Shift+Esc; or hold Ctrl with one trigger and press C with the other
+    hand;
+  - **slide off a modifier** for a one-off: pull the trigger on Shift, move to a letter and let go, and you
+    get one capital letter with Shift released afterwards (Ctrl / Alt / Win work the same way);
+  - the **globe key** next to Space shows the current input language (ENG, UKR, ...) and switches to the
+    next one, like Win+Space;
+  - latched keys are let go when the keyboard closes (**Hide** key or the toolbar button) or the overlay
+    hides, so nothing stays stuck in Windows. Keys go to the focused window, like a real keyboard.
+    While an administrator window (Task Manager, an elevated terminal) is in front, Windows blocks both
+    the keys and the controller cursor; click another window with the physical mouse. The overlay logs
+    `pointer: Windows blocks moving the cursor` when that happens.
 - **Passthrough**: the camera view behind the screens. In a game it replaces the game's view while the
   overlay is shown; hiding the overlay brings the game back.
 - **Screenshot**: right-eye PNG to `Pictures\PVRBetterOverlay`. **Record**: MP4 to `Videos\PVRBetterOverlay`.
@@ -89,10 +125,15 @@ The screens come back automatically when a game exits.
 - **Settings**:
   - *Display*: size and distance sliders (theater has its own), curved / flat, environment, recenter,
     room setup.
-  - *Headset*: brightness, render quality (applies to games started afterwards), Smart Smoothing, foveated
-    rendering. These are Pimax Play's global defaults; per-game profiles can override them.
+  - *Headset*: the headset's speaker **volume** and mute, like in Pimax's overlay (the headset's own audio
+    device, whichever device is the Windows default); brightness, render quality (applies to games started
+    afterwards), Smart Smoothing, foveated rendering. The last four are Pimax Play's global defaults;
+    per-game profiles can override them.
   - *Audio*: the Windows default output / input. The first change remembers what was set before, and
     **Restore previous** puts it back.
+  - *Updates*: the running version, update status and what's new, **Update now** / **Skip this version** /
+    **Check now**, and automatic checks on or off.
+  - *Tips*: how the keyboard, controllers and home button work.
 
 ## Configuration
 
@@ -115,6 +156,8 @@ log is `overlay.log` in the same folder; please attach it to bug reports.
 | `record_system_audio` | 1 | record the Windows default output |
 | `record_mic` | 1 | record the Windows default microphone |
 | `audio_restore_*` | — | the Windows audio defaults to restore (only present after a change from the overlay) |
+| `update_check` | 1 | check GitHub for new releases in the background |
+| `update_skipped` | — | the release version "Skip this version" was pressed for |
 
 The screen-off timeout is Pimax's own setting (`screen_off_timeout_second` in
 `%LOCALAPPDATA%\Pimax\runtime\profile.json`, 0 disables it).
@@ -124,7 +167,8 @@ The screen-off timeout is Pimax's own setting (`screen_off_timeout_second` in
 - **Recording and screenshots use Pimax's `PimaxToolkit.exe`**, which reports usage to Pimax (it ignores
   the `--no-analytics` flag passed to it), just like when Pimax Play uses it. Block `PimaxToolkit.exe`
   outbound in Windows Firewall if you don't want that. Nothing else talks to the network except
-  downloading game covers.
+  downloading game covers and the update check (`api.github.com`, every 6 hours; Settings > Updates turns
+  it off).
 - Text is slightly softer **while recording** (see the mirror workaround below); normal use is unaffected.
 - Not replicated from Pimax's overlay: its in-headset Pimax settings menu, the gamepad-emulation mode,
   Pimax notifications, and the play-area boundary for native PVR / OpenXR apps (SteamVR games still get
@@ -139,13 +183,20 @@ Needs Visual Studio 2022 with *Desktop development with C++* (includes CMake and
 git clone --recurse-submodules https://github.com/Gipssik/PVRBetterOverlay.git
 cd PVRBetterOverlay
 scripts\deploy.ps1          # build + tests, copies the exe to bin\ (no admin)
-scripts\install.ps1         # once, as administrator: backs up Pimax's overlay and links bin\pi_overlay.exe in
+scripts\install.ps1         # once, as administrator: archives Pimax's overlay and links bin\pi_overlay.exe in
+                            # (-NoRepairTask: without the scheduled task that re-links after Pimax Play updates)
 scripts\deploy.ps1          # later iterations: rebuild and hot-restart the overlay
 scripts\uninstall.ps1       # as administrator: restore Pimax's overlay
 scripts\package.ps1         # release zip in dist\ (CI does this for tags)
 ```
 
-Pushing a `v*` tag that matches the version in `CMakeLists.txt` makes CI build a draft release with the zip.
+Pushing a `v*` tag that matches the version in `CMakeLists.txt` makes CI build a draft release with the zip,
+`pi_overlay.exe` and `pi_overlay.exe.sha256`; the last two are what installed overlays download, so keep them
+attached. Installed overlays only see the release once it's published.
+
+The scripts never overwrite what they don't recognize: `deploy.ps1` only replaces a PVRBetterOverlay build in
+`bin\` (and refuses if `bin\` leads into Pimax's folder) and never touches Pimax's folder; it warns when
+Pimax's slot runs Pimax's own overlay or another PVRBetterOverlay copy.
 
 Diagnostics that don't need the headset on:
 
@@ -156,6 +207,8 @@ build\Release\pi_overlay.exe --preview-environment <dir>   # render the environm
 build\Release\pi_overlay.exe --preview-panel <dir>         # render the toolbar and sheets to *.bmp
 build\Release\pi_overlay.exe --games <file>                # list Pimax's game library (launches nothing)
 build\Release\pi_overlay.exe --extract-frames <mp4> <dir>  # frames from a recording
+build\Release\pi_overlay.exe --check-update                # ask GitHub for the latest release (logged)
+build\Release\pi_overlay.exe --update-now                  # install it (release installs only)
 ```
 
 **Developer commands** drive the running overlay without wearing the headset (that's how the screenshots
@@ -164,10 +217,11 @@ above were taken): write commands, one per line, to `%LOCALAPPDATA%\PVRBetterOve
 ```
 awake on            keep the display from turning off     controllers off    hide controllers and lasers
 recenter full       face the screens squarely             layout 1.7 1.45    primary width / distance (saved)
-sheet games         games | settings | none               tab headset        display | headset | audio
+sheet games         games | settings | none               tab headset        display | headset | audio | updates | tips
 theater on          on | off                              show on            on | off
 screenshot          right-eye PNG                         record-test        silent 5 s recording
-passthrough         toggle
+passthrough         toggle                                keyboard on        on | off
+update-check        check GitHub now                      volume [0-100|mute|unmute]   headset volume (logged)
 ```
 
 ## How it works
@@ -208,6 +262,11 @@ Controllers use the real Crystal controller models from Pimax's SteamVR driver
   the camera view, but the runtime only composites it where a client submits a texture-less
   `pvrLayerType_VST` layer, so the overlay puts one at the bottom of its layer stack while passthrough is on (over a game only while
   the screens are shown, since the layer covers the game).
+- **Headset volume**: the runtime reports the headset's Windows playback device
+  (`pvrTrackedDeviceProp_Audio_PlaybackDeviceId_String`: the DisplayPort audio device, or AirLink's); the slider
+  is that device's `IAudioEndpointVolume`, the same thing Windows' own volume slider changes for it. Pimax's
+  overlay does the same on headsets without hardware volume (`support_hmd_volume_adjust` = 0, as on the
+  Crystal Light).
 - **Headset settings** use `PiService_Get/SetIntConfig` and `PiService_Get/SetAppFloatConfig("global", …)`
   with Pimax Play's keys: `piplay_screen_brightness`, `runtime_pixels_per_display_pixel_rate` (+
   `piplay_display_quality_level` = 3, custom), `runtime_dbg_asw_enable`, `runtime_enable_foveated_rendering`.
@@ -226,6 +285,17 @@ Controllers use the real Crystal controller models from Pimax's SteamVR driver
   (`src/idle.cpp`): head rotation over 1.5° or movement over 1.5 cm, a controller button / trigger / stick,
   or putting the headset on counts as activity. Like Pimax, it goes by motion rather than the proximity
   sensor, which a headset lying on a desk can keep covered.
+
+- **Keyboard** keys go out with `SendInput`, with both the virtual key and the scan code (games reading raw
+  input look at the scan code). Labels come from `ToUnicodeEx` with the foreground window's keyboard layout.
+- **Updates**: `GET api.github.com/repos/Gipssik/PVRBetterOverlay/releases/latest` (WinHTTP). Installing
+  downloads the release's `pi_overlay.exe` and `.sha256`, checks the hash and the exe's version resource,
+  renames the running exe aside (Windows allows that), moves the new one in and exits; `pi_server` restarts
+  its overlay app whenever it exits. `update.pending.ini` counts the new version's starts: once it has run
+  for 20 s the previous exe is deleted; after three failed starts it's moved back. Only folders with the
+  installer's `PVRBetterOverlay.release` marker update themselves (not a dev `bin\`).
+- **Recognizing Pimax's overlay**: it has no version resource or signature, so the scripts identify it as a
+  Windows exe that isn't ours and talks to the PVR runtime as its overlay (`libPVRClient`, `show_overlay`).
 
 ### Lessons learned
 

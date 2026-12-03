@@ -6,8 +6,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
+
+#include <shellapi.h>
 
 #include "log.h"
 
@@ -26,6 +29,8 @@ constexpr float kMaxWidthPerDistance = 2.4f;  // keeps the primary screen under 
 constexpr float kMinPrimaryWidthM = 0.4f;
 constexpr int kToolbarId = 0;
 constexpr int kSheetId = 1;
+constexpr int kKeyboardId = 2;
+constexpr double kUpdateConfirmSeconds = 20;  // a freshly updated version that runs this long is kept
 constexpr float kMinDistanceM = 0.5f, kMaxDistanceM = 4.0f;
 constexpr float kMinQuality = 0.5f, kMaxQuality = 1.5f;  // render quality slider (pixels per display pixel)
 constexpr double kIdleSampleSeconds = 0.1;
@@ -57,6 +62,7 @@ Overlay::Overlay() {
 
 Overlay::~Overlay() {
     m_pointer.releaseAll();
+    m_keys.releaseAll();
     if (m_roomSetupProcess) CloseHandle(m_roomSetupProcess);
     m_eyeLayer.shutdown();
     m_envLayer.shutdown();
@@ -64,6 +70,7 @@ Overlay::~Overlay() {
     m_panel.shutdown();
     m_gamesPanel.shutdown();
     m_settingsPanel.shutdown();
+    m_keyboardPanel.shutdown();
     destroyScreens();
     if (m_session) pvr_destroySession(m_session);
     if (m_env) pvr_shutdown(m_env);
@@ -112,6 +119,7 @@ bool Overlay::initialize() {
         m_panelOk = m_panel.initialize(m_session, m_device.get(), m_context.get());
         m_gamesPanelOk = m_gamesPanel.initialize(m_session, m_device.get(), m_context.get());
         m_settingsPanelOk = m_settingsPanel.initialize(m_session, m_device.get(), m_context.get());
+        m_keyboardPanelOk = m_keyboardPanel.initialize(m_session, m_device.get(), m_context.get());
     } catch (const winrt::hresult_error& e) {
         LOG("panel init failed 0x%08lx", static_cast<unsigned long>(e.code()));
     }
@@ -290,7 +298,10 @@ void Overlay::recenter(const pvrPosef& head) {
 void Overlay::setVisible(bool visible, const char* reason) {
     if (m_visible == visible) return;
     m_visible = visible;
-    if (!visible) m_pointer.releaseAll();
+    if (!visible) {
+        m_pointer.releaseAll();
+        m_keys.releaseAll();  // nothing stays held in Windows while the overlay is away
+    }
     LOG("screens %s (%s)", visible ? "shown" : "hidden", reason);
     // The frame loop notices if this changes what the runtime should composite and publishes it.
 }
@@ -576,7 +587,7 @@ PanelTarget Overlay::computePanelTarget(const std::vector<QuadPlacement>& placem
 PanelTarget Overlay::placePanel(const PanelTarget& ideal, float dt) {
     // Frozen while any UI press is held: dragging a size/distance slider moves the screens, and if the
     // toolbar (and the sheet stacked on it) followed them, the knob would slide out from under the laser.
-    if ((m_panelHand >= 0 || m_sheetHand >= 0) && m_panelPlaced) return m_panelShown;
+    if ((m_panelHand >= 0 || m_sheetHand >= 0 || m_keys.anyHeld()) && m_panelPlaced) return m_panelShown;
 
     // Otherwise glide to where it belongs; snap if it's far off (first frame, recenter across the room).
     if (!m_panelPlaced || length(ideal.pose.position - m_panelShown.pose.position) > 0.5f) {
@@ -616,6 +627,36 @@ PanelTarget Overlay::computeSheetTarget(const PanelTarget& toolbar) const {
     local.orientation = quatFromAxisAngle({1, 0, 0}, std::atan2(y, distance));
     p.pose = compose(m_anchor, local);
     return p;
+}
+
+PanelTarget Overlay::computeKeyboardTarget(const PanelTarget& toolbar) const {
+    PanelTarget p;
+    p.id = kKeyboardId;
+    p.enabled = m_keyboardPanelOk && m_keyboardAnim > 0.01f;
+    if (!p.enabled) return p;
+
+    // Below the toolbar, at the same apparent density (so keys and toolbar text match), sliding down
+    // into place as it opens. Tilted to face the eyes like the other panels.
+    const Pose toolbarLocal = compose(inverse(m_anchor), toolbar.pose);
+    const float distance = -toolbarLocal.position.z;
+    const float ease = 1.0f - (1.0f - m_keyboardAnim) * (1.0f - m_keyboardAnim);
+    p.widthM = 0.35f * distance * KeyboardPanel::kWidth / 1000.0f * (0.92f + 0.08f * ease);
+    p.heightM = p.widthM * KeyboardPanel::kHeight / KeyboardPanel::kWidth;
+    const float y = toolbarLocal.position.y - toolbar.heightM * 0.5f - 0.02f - p.heightM * 0.5f + (1.0f - ease) * 0.08f;
+
+    Pose local;
+    local.position = {toolbarLocal.position.x, y, -distance};
+    local.orientation = quatFromAxisAngle({1, 0, 0}, std::atan2(y, distance));
+    p.pose = compose(m_anchor, local);
+    return p;
+}
+
+void Overlay::setKeyboardOpen(bool open) {
+    if (m_keyboardOpen == open) return;
+    m_keyboardOpen = open;
+    if (!open) m_keys.releaseAll();
+    m_nextKeyboardLayoutCheck = 0;
+    LOG("keyboard %s", open ? "open" : "closed");
 }
 
 void Overlay::openSheet(Sheet sheet) {
@@ -666,6 +707,14 @@ void Overlay::setAudioDefault(bool output, int index) {
     m_audio.setDefault(output, devices[index].id);
 }
 
+void Overlay::refreshHeadsetVolume() {
+    // The runtime knows which Windows playback device is the headset's (DisplayPort audio or AirLink).
+    char id[512] = {};
+    pvr_getTrackedDeviceStringProperty(m_session, pvrTrackedDevice_HMD, pvrTrackedDeviceProp_Audio_PlaybackDeviceId_String, id,
+                                       sizeof id - 1);
+    m_headsetVolume.refresh(std::wstring(id, id + std::strlen(id)));
+}
+
 void Overlay::restoreAudio() {
     if (m_settings.audioRestore.empty()) return;
     m_audio.restore(m_settings.audioRestore);
@@ -712,6 +761,7 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
                     case PanelElement::Games: openSheet(m_sheet == Sheet::Games ? Sheet::None : Sheet::Games); break;
                     case PanelElement::Theater: setTheater(!m_theater); break;
                     case PanelElement::Passthrough: togglePassthrough(); break;
+                    case PanelElement::Keyboard: setKeyboardOpen(!m_keyboardOpen); break;
                     case PanelElement::Screenshot:
                         m_devQuietShot = false;
                         m_screenshot.capture();
@@ -755,7 +805,8 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
             // Settings: sliders follow the ray across the sheet's plane while held (even past its edges).
             const SettingsControl c = m_sheetPressed.control;
             const bool isSlider = c == SettingsControl::SizeSlider || c == SettingsControl::DistanceSlider ||
-                                  c == SettingsControl::Brightness || c == SettingsControl::Quality;
+                                  c == SettingsControl::Brightness || c == SettingsControl::Quality ||
+                                  c == SettingsControl::HeadsetVolume;
             float t, u, v;
             if (isSlider && r.tracked && rayQuad(r.origin, r.dir, sheet.pose, sheet.widthM, sheet.heightM, t, u, v)) {
                 const float value = m_settingsPanel.sliderValueAt(u);
@@ -767,6 +818,13 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
                     case SettingsControl::Brightness: {
                         const int b = static_cast<int>(std::lround(value * 100));
                         if (b != m_games.headsetSettings().brightness) m_games.setBrightness(b);
+                        break;
+                    }
+                    case SettingsControl::HeadsetVolume: {
+                        const float level = std::round(value * 100) / 100;
+                        if (std::fabs(level - m_headsetVolume.level()) > 0.001f || m_headsetVolume.muted()) {
+                            m_headsetVolume.setLevel(level);
+                        }
                         break;
                     }
                     case SettingsControl::Quality: {
@@ -800,11 +858,56 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
         m_gamesScroll = std::clamp(m_gamesScroll + scroll, 0.0f, m_gamesPanel.maxScroll(m_gameList.size()));
     }
 
+    // The volume can change elsewhere too (Windows flyout, a game); follow it while it's on screen.
+    if (sheet.enabled && m_sheetShown == Sheet::Settings && m_settingsTab == SettingsTab::Headset && now >= m_nextVolumeRefresh &&
+        m_sheetPressed.control != SettingsControl::HeadsetVolume) {
+        refreshHeadsetVolume();
+        m_nextVolumeRefresh = now + 1.0;
+    }
+
     // Keep the audio lists current while they're on screen (devices come and go).
     if (sheet.enabled && m_sheetShown == Sheet::Settings && m_settingsTab == SettingsTab::Audio && now >= m_nextAudioRefresh) {
         m_audio.refresh();
         m_nextAudioRefresh = now + 2.0;
     }
+}
+
+void Overlay::updateKeyboardInput(const PanelTarget& keyboard, const pvrInputState& input, double now) {
+    // Trigger on a key: down while the trigger is held. Stick click on a key: latch it / let it go.
+    for (int h = 0; h < 2; ++h) {
+        const HandRay& r = m_pointer.ray(h);
+        const bool stick = (input.HandButtons[h] & pvrButton_JoyStick) != 0;
+        const bool stickPressed = stick && !m_stickDown[h];
+        m_stickDown[h] = stick;
+
+        const bool onKeyboard = keyboard.enabled && r.onPanel && r.panelId == kKeyboardId;
+        const int key = onKeyboard ? m_keyboardPanel.hitTest(r.panelU, r.panelV) : -1;
+        const KeyKind kind = key >= 0 ? keyboardKeys()[key].kind : KeyKind::Normal;
+        const bool actionKey = kind == KeyKind::Hide || kind == KeyKind::Language;
+
+        if (r.triggerPressed && key >= 0) {
+            pulse(h);
+            if (kind == KeyKind::Hide) {
+                setKeyboardOpen(false);
+                continue;
+            }
+            if (kind == KeyKind::Language) {
+                m_keys.switchLanguage();
+                m_nextKeyboardLayoutCheck = now + 0.15;  // show the new language soon
+                continue;
+            }
+            m_keys.setHandKey(h, key, now);
+        } else if (m_keys.handKey(h) >= 0 && (r.triggerReleased || !r.pressed)) {
+            // Let go wherever the laser is by then, like lifting a finger; let go of a modifier over
+            // another key and that key is typed with it (one-shot Shift).
+            if (m_keys.releaseHand(h, r.triggerReleased ? key : -1, now)) pulse(h);
+        }
+        if (stickPressed && key >= 0 && !actionKey) {
+            m_keys.toggleLatch(key);
+            pulse(h);
+        }
+    }
+    m_keys.update(now);
 }
 
 void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, double now) {
@@ -814,6 +917,11 @@ void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, doub
         case SettingsControl::TabHeadset:
             m_settingsTab = SettingsTab::Headset;
             m_games.readHeadsetSettings();
+            refreshHeadsetVolume();
+            break;
+        case SettingsControl::HeadsetMute:
+            m_headsetVolume.setMuted(!m_headsetVolume.muted());
+            LOG("audio: headset %s", m_headsetVolume.muted() ? "muted" : "unmuted");
             break;
         case SettingsControl::TabAudio:
             m_settingsTab = SettingsTab::Audio;
@@ -839,6 +947,27 @@ void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, doub
         case SettingsControl::AudioOutput: setAudioDefault(true, hit.index); break;
         case SettingsControl::AudioInput: setAudioDefault(false, hit.index); break;
         case SettingsControl::AudioRestore: restoreAudio(); break;
+        case SettingsControl::TabUpdates: m_settingsTab = SettingsTab::Updates; break;
+        case SettingsControl::TabTips: m_settingsTab = SettingsTab::Tips; break;
+        case SettingsControl::UpdateCheck: m_updater.checkNow(); break;
+        case SettingsControl::UpdateInstall: m_updater.install(); break;
+        case SettingsControl::UpdateSkip: {
+            const std::string latest = m_updater.status().latest;
+            m_settings.updateSkipped = std::wstring(latest.begin(), latest.end());
+            m_settings.save(m_settingsPath);
+            LOG("update: skipping version %s", latest.c_str());
+            break;
+        }
+        case SettingsControl::UpdateOpenPage: {
+            // Opens on the desktop, which is right there on the screens.
+            const std::wstring url = m_updater.releasePage();
+            ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        }
+        case SettingsControl::UpdateAuto:
+            m_settings.updateCheck = !m_settings.updateCheck;
+            m_settings.save(m_settingsPath);
+            break;
         default: break;
     }
 }
@@ -859,6 +988,8 @@ Panel::State Overlay::panelState() const {
     s.settingsOpen = m_sheet == Sheet::Settings;
     s.theaterOn = m_theater;
     s.passthroughOn = m_passthroughOn;
+    s.keyboardOpen = m_keyboardOpen;
+    s.updateBadge = updateBadge();
 
     switch (m_recorder.state()) {
         case Recorder::State::Starting: s.record = RecordUiState::Starting; break;
@@ -937,6 +1068,13 @@ SettingsPanel::State Overlay::settingsState() const {
     s.smartSmoothing = hs.smartSmoothing;
     s.foveated = hs.foveated;
 
+    s.volumeValid = m_headsetVolume.valid();
+    s.volume = m_headsetVolume.level();
+    s.volumeText = std::to_wstring(std::lround(m_headsetVolume.level() * 100)) + L"%";
+    s.muted = m_headsetVolume.muted();
+    s.volumeNote = m_headsetVolume.isDefaultFallback() ? L"Windows default output: " + m_headsetVolume.deviceName()
+                                                       : m_headsetVolume.deviceName();
+
     const auto& d = m_audio.defaults();
     for (size_t i = 0; i < m_audio.outputs().size(); ++i) {
         s.outputs.push_back(m_audio.outputs()[i].name);
@@ -956,6 +1094,51 @@ SettingsPanel::State Overlay::settingsState() const {
                         name(m_settings.audioRestore.input[0]);
     }
 
+    // Updates
+    const UpdateStatus us = m_updater.status();
+    const std::wstring latest(us.latest.begin(), us.latest.end());
+    const std::string version = PD_VERSION;
+    s.version = std::wstring(version.begin(), version.end());
+    s.updateAuto = m_settings.updateCheck;
+    s.updateCanInstall = m_updater.canInstall() && us.hasExeAsset;
+    s.updateNote = m_updater.canInstall() ? std::wstring() : m_updater.installNote();
+    using UState = UpdateStatus::State;
+    s.updateAvailable = us.state == UState::Available || us.state == UState::Downloading || us.state == UState::Installing;
+    s.updateSkipped = s.updateAvailable && latest == m_settings.updateSkipped;
+    s.updateBusy = us.state == UState::Checking || us.state == UState::Downloading || us.state == UState::Installing;
+    switch (us.state) {
+        case UState::Idle: s.updateLine = m_settings.updateCheck ? L"Checks for updates shortly after start" : L"Automatic checks are off"; break;
+        case UState::Checking: s.updateLine = L"Checking GitHub for updates\u2026"; break;
+        case UState::UpToDate: s.updateLine = L"Up to date \u00b7 checked at " + us.checkedAt; break;
+        case UState::Available:
+            s.updateTone = us.error.empty() ? 1 : 2;
+            s.updateLine = !us.error.empty() ? L"Update failed: " + us.error
+                           : s.updateSkipped ? L"Version " + latest + L" is available (skipped)"
+                                             : L"Version " + latest + L" is available";
+            if (m_updater.canInstall() && !us.hasExeAsset) {
+                s.updateNote = L"This release can't be installed from the headset; get it from the download page.";
+            }
+            break;
+        case UState::Downloading:
+            s.updateTone = 1;
+            s.updateLine = L"Downloading " + latest + L"\u2026 " + std::to_wstring(us.progress) + L"%";
+            s.updateProgress = us.progress;
+            break;
+        case UState::Installing:
+            s.updateTone = 1;
+            s.updateLine = L"Installing " + latest + L"; the overlay restarts in a moment";
+            s.updateProgress = 100;
+            break;
+        case UState::Error:
+            s.updateTone = 2;
+            s.updateLine = us.error;
+            break;
+    }
+    if (s.updateAvailable && !us.notes.empty()) {
+        s.notesTitle = L"What's new in " + latest;
+        s.updateNotes = us.notes;
+    }
+
     // Hover (computed last: hit testing needs the rest of the state, e.g. the tab and device counts).
     for (int pass = 0; pass < 2 && s.hover.control == SettingsControl::None; ++pass) {
         for (int h = 0; h < 2; ++h) {
@@ -966,6 +1149,33 @@ SettingsPanel::State Overlay::settingsState() const {
         }
     }
     return s;
+}
+
+KeyboardPanel::State Overlay::keyboardState() const {
+    KeyboardPanel::State s;
+    const size_t count = keyboardKeys().size();
+    s.keys.assign(count, 0);
+    for (size_t i = 0; i < count; ++i) {
+        const int key = static_cast<int>(i);
+        if (m_keys.isDown(key)) s.keys[i] |= KeyboardPanel::kDown;
+        if (m_keys.isLatched(key)) s.keys[i] |= KeyboardPanel::kLatched;
+    }
+    for (int h = 0; h < 2; ++h) {
+        const HandRay& r = m_pointer.ray(h);
+        if (!r.onPanel || r.panelId != kKeyboardId) continue;
+        const int key = m_keyboardPanel.hitTest(r.panelU, r.panelV);
+        if (key >= 0) s.keys[key] |= KeyboardPanel::kHover;
+    }
+    s.layout = m_keyboardLayout;
+    s.shift = m_keys.shiftDown();
+    s.caps = m_capsOn;
+    return s;
+}
+
+bool Overlay::updateBadge() const {
+    const UpdateStatus us = m_updater.status();
+    return us.state == UpdateStatus::State::Available &&
+           std::wstring(us.latest.begin(), us.latest.end()) != m_settings.updateSkipped;
 }
 
 void Overlay::updateIdle(double now, bool mounted) {
@@ -1026,10 +1236,11 @@ void Overlay::updateIdle(double now, bool mounted) {
 // Developer commands, for testing and for taking screenshots without wearing the headset. Write one
 // command per line to %LOCALAPPDATA%\PVRBetterOverlay\command.request; the file is consumed when read.
 //   record-test             silent 5 s recording        screenshot          right-eye PNG
-//   sheet games|settings|none                           tab display|headset|audio
+//   sheet games|settings|none                           tab display|headset|audio|updates|tips
 //   theater on|off          show on|off                 passthrough         (toggle)
 //   recenter [full]         awake on|off                (awake keeps the screen from turning off)
 //   controllers on|off      (hide controller models and lasers)
+//   keyboard on|off         update-check
 //   layout <width_m> <distance_m>   (primary screen size and distance, saved like the sliders)
 void Overlay::runDevCommands(double now, const pvrPosef& head) {
     const std::wstring dir = appDataDir();
@@ -1083,9 +1294,25 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
     } else if (cmd == "sheet") {
         openSheet(arg == "games" ? Sheet::Games : arg == "settings" ? Sheet::Settings : Sheet::None);
     } else if (cmd == "tab") {
-        m_settingsTab = arg == "headset" ? SettingsTab::Headset : arg == "audio" ? SettingsTab::Audio : SettingsTab::Display;
-        if (m_settingsTab == SettingsTab::Headset) m_games.readHeadsetSettings();
+        m_settingsTab = arg == "headset"   ? SettingsTab::Headset
+                        : arg == "audio"   ? SettingsTab::Audio
+                        : arg == "updates" ? SettingsTab::Updates
+                        : arg == "tips"    ? SettingsTab::Tips
+                                           : SettingsTab::Display;
+        if (m_settingsTab == SettingsTab::Headset) {
+            m_games.readHeadsetSettings();
+            refreshHeadsetVolume();
+        }
         if (m_settingsTab == SettingsTab::Audio) m_audio.refresh();
+    } else if (cmd == "volume") {
+        refreshHeadsetVolume();
+        if (arg == "mute" || arg == "unmute") {
+            m_headsetVolume.setMuted(arg == "mute");
+        } else if (!arg.empty()) {
+            m_headsetVolume.setLevel(static_cast<float>(std::atof(arg.c_str())) / 100.0f);
+        }
+        LOG("dev: headset volume %.0f%%%s (%ls)", m_headsetVolume.level() * 100, m_headsetVolume.muted() ? " muted" : "",
+            m_headsetVolume.deviceName().c_str());
     } else if (cmd == "theater") {
         setTheater(on);
     } else if (cmd == "show") {
@@ -1103,6 +1330,10 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
             setDistance(distance, now);
             setPrimaryWidth(width, now);
         }
+    } else if (cmd == "keyboard") {
+        setKeyboardOpen(on);
+    } else if (cmd == "update-check") {
+        m_updater.checkNow();
     } else if (cmd == "awake") {
         m_devAwake = on;
     } else {
@@ -1134,6 +1365,8 @@ int Overlay::run() {
     int waitErrors = 0, endErrors = 0;
     pvrLayerQuad panelQuad{};
     pvrLayerQuad gamesQuad{};
+    pvrLayerQuad keyboardQuad{};
+    const double runStart = pvr_getTimeSeconds(m_env);
     pvrLayerEyeFov contentLayer{};
     std::vector<TexturedQuad> contentQuads;
     std::vector<MeshDraw> meshes;
@@ -1169,6 +1402,17 @@ int Overlay::run() {
         const float dt = static_cast<float>(std::clamp(now - lastTime, 0.0, 0.1));
         lastTime = now;
         updateIdle(now, m_wasMounted);
+
+        m_updater.tick(now, m_settings.updateCheck);
+        if (m_updater.restartRequested()) {
+            // pi_server restarts its overlay app whenever it exits, which starts the new version.
+            LOG("update installed; exiting so pi_server starts the new version");
+            return 0;
+        }
+        if (!m_updateConfirmed && now - runStart > kUpdateConfirmSeconds) {
+            m_updateConfirmed = true;
+            m_updater.confirmStartup();
+        }
 
         if (now >= nextTopologyCheck) {
             nextTopologyCheck = now + kTopologyCheckSeconds;
@@ -1252,6 +1496,14 @@ int Overlay::run() {
         const float animStep = dt / 0.22f;  // ~0.2 s
         m_sheetAnim = std::clamp(m_sheetAnim + (m_sheet != Sheet::None ? animStep : -animStep), 0.0f, 1.0f);
         if (m_sheetAnim == 0 && m_sheet == Sheet::None) m_sheetShown = Sheet::None;
+        m_keyboardAnim = std::clamp(m_keyboardAnim + (m_keyboardOpen ? animStep : -animStep), 0.0f, 1.0f);
+        if (m_keyboardOpen && now >= m_nextKeyboardLayoutCheck) {
+            // Key labels follow the input language of the window that receives the keys.
+            m_nextKeyboardLayoutCheck = now + 0.5;
+            const DWORD thread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+            m_keyboardLayout = reinterpret_cast<uintptr_t>(GetKeyboardLayout(thread));
+            m_capsOn = (GetKeyState(VK_CAPITAL) & 1) != 0;
+        }
 
         if (m_visible && m_anchorValid) {
             copyFreshFrames();
@@ -1297,11 +1549,13 @@ int Overlay::run() {
             }
             const PanelTarget toolbar = placePanel(computePanelTarget(placements, shown), dt);
             const PanelTarget sheet = computeSheetTarget(toolbar);
-            const std::vector<PanelTarget> uiTargets{toolbar, sheet};
+            const PanelTarget keyboard = computeKeyboardTarget(toolbar);
+            const std::vector<PanelTarget> uiTargets{toolbar, sheet, keyboard};
             const auto adjust =
                 m_pointer.update(tracking, input, targets, uiTargets, dt, [this](int hand) { pulse(hand); });
             applyLayoutAdjust(adjust, dt, now);
             updateUi(sheet, input, tracking.HeadPose.ThePose, dt, now);
+            updateKeyboardInput(keyboard, input, now);
 
             auto pushQuad = [&](pvrLayerQuad& quad, pvrTextureSwapChain chain, int w, int h, const PanelTarget& t) {
                 quad = {};
@@ -1313,6 +1567,7 @@ int Overlay::run() {
                 layerPtrs.push_back(&quad.Header);
             };
             const bool toolbarReady = toolbar.enabled && m_panel.update(panelState());
+            const bool keyboardReady = keyboard.enabled && m_keyboardPanel.update(keyboardState());
             bool sheetReady = false;
             pvrTextureSwapChain sheetChain = nullptr;
             ID3D11ShaderResourceView* sheetSrv = nullptr;
@@ -1328,6 +1583,9 @@ int Overlay::run() {
             if (!recordMode) {
                 if (toolbarReady) pushQuad(panelQuad, m_panel.chain(), Panel::kWidth, Panel::kHeight, toolbar);
                 if (sheetReady) pushQuad(gamesQuad, sheetChain, GamesPanel::kWidth, GamesPanel::kHeight, sheet);
+                if (keyboardReady) {
+                    pushQuad(keyboardQuad, m_keyboardPanel.chain(), KeyboardPanel::kWidth, KeyboardPanel::kHeight, keyboard);
+                }
             } else {
                 updateMipCopies();
                 contentQuads.clear();
@@ -1339,6 +1597,9 @@ int Overlay::run() {
                 // Panels are closer than the screens, so drawing them last keeps the order right.
                 if (toolbarReady) contentQuads.push_back({toolbar.pose, toolbar.widthM, toolbar.heightM, m_panel.srv()});
                 if (sheetReady) contentQuads.push_back({sheet.pose, sheet.widthM, sheet.heightM, sheetSrv});
+                if (keyboardReady) {
+                    contentQuads.push_back({keyboard.pose, keyboard.widthM, keyboard.heightM, m_keyboardPanel.srv()});
+                }
                 if (m_contentLayer.renderTexturedQuads(tracking.HeadPose.ThePose, now, contentQuads, contentLayer)) {
                     layerPtrs.push_back(&contentLayer.Header);
                 }

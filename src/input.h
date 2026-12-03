@@ -98,6 +98,7 @@ private:
     bool m_haveSmoothed = false;
     float m_smoothX = 0, m_smoothY = 0;
     POINT m_lastSet{LONG_MIN, LONG_MIN};
+    bool m_cursorBlocked = false;  // SetCursorPos is failing (logged once per episode)
     float m_wheelAccum = 0, m_hwheelAccum = 0;
 };
 

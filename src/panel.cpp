@@ -8,18 +8,19 @@
 namespace pd {
 
 namespace {
-// Layout in canvas pixels: seven 170x170 buttons in three groups, status on the right.
+// Layout in canvas pixels: eight 170x170 buttons in three groups, status on the right.
 constexpr float kTop = 25, kBottom = 195, kButtonW = 170;
-constexpr float kGamesX = 30, kTheaterX = 215, kPassthroughX = 400;
-constexpr float kScreenshotX = 605, kRecordX = 790;
-constexpr float kCalibrateX = 995, kSettingsX = 1180;
-constexpr float kSeparators[] = {(kPassthroughX + kButtonW + kScreenshotX) / 2, (kRecordX + kButtonW + kCalibrateX) / 2};
-constexpr D2D1_RECT_F kClockRect{1375, 40, 1715, 180};
+constexpr float kGamesX = 30, kTheaterX = 215, kPassthroughX = 400, kKeyboardX = 585;
+constexpr float kScreenshotX = 790, kRecordX = 975;
+constexpr float kCalibrateX = 1180, kSettingsX = 1365;
+constexpr float kSeparators[] = {(kKeyboardX + kButtonW + kScreenshotX) / 2, (kRecordX + kButtonW + kCalibrateX) / 2};
+constexpr D2D1_RECT_F kClockRect{1560, 40, 1900, 180};
 
 // Segoe Fluent Icons code points.
 constexpr const wchar_t* kIconGames = L"";
 constexpr const wchar_t* kIconTheater = L"";
 constexpr const wchar_t* kIconPassthrough = L"";
+constexpr const wchar_t* kIconKeyboard = L"";  // KeyboardClassic
 constexpr const wchar_t* kIconScreenshot = L"";
 constexpr const wchar_t* kIconCalibrate = L"";  // Location
 constexpr const wchar_t* kIconSettings = L"";
@@ -39,6 +40,7 @@ struct ButtonSpot {
 };
 constexpr ButtonSpot kButtons[] = {
     {PanelElement::Games, kGamesX},       {PanelElement::Theater, kTheaterX}, {PanelElement::Passthrough, kPassthroughX},
+    {PanelElement::Keyboard, kKeyboardX},
     {PanelElement::Screenshot, kScreenshotX}, {PanelElement::Record, kRecordX}, {PanelElement::Calibrate, kCalibrateX},
     {PanelElement::Settings, kSettingsX},
 };
@@ -155,6 +157,7 @@ void Panel::draw(const State& s) {
     drawButton(PanelElement::Games, s, kIconGames, L"Games", s.gamesOpen);
     drawButton(PanelElement::Theater, s, kIconTheater, L"Theater", s.theaterOn);
     drawButton(PanelElement::Passthrough, s, kIconPassthrough, L"Passthrough", s.passthroughOn);
+    drawButton(PanelElement::Keyboard, s, kIconKeyboard, L"Keyboard", s.keyboardOpen);
 
     const wchar_t* shotLabel = s.shot == ShotUiState::Busy    ? L"Capturing…"
                                : s.shot == ShotUiState::Saved  ? L"Saved"
@@ -164,6 +167,14 @@ void Panel::draw(const State& s) {
     drawRecordButton(s);
     drawButton(PanelElement::Calibrate, s, kIconCalibrate, L"Calibrate", false);
     drawButton(PanelElement::Settings, s, kIconSettings, L"Settings", s.settingsOpen);
+    if (s.updateBadge) {
+        // A new version is waiting in Settings > Updates.
+        const D2D1_POINT_2F dot{kSettingsX + kButtonW - 40, kTop + 34};
+        brush->SetColor(kBackground);
+        d2d->FillEllipse({dot, 17, 17}, brush);
+        brush->SetColor(kAccent);
+        d2d->FillEllipse({dot, 12, 12}, brush);
+    }
 
     drawStatus(s);
 }

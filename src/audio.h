@@ -44,4 +44,34 @@ private:
     AudioDefaults m_defaults;
 };
 
+// The headset's own speaker volume, like Pimax's overlay: the master volume of the playback device the
+// PVR runtime reports for the headset (DisplayPort audio, or AirLink's), whichever device Windows uses
+// as default. Without a reported device it falls back to the Windows default output.
+class HeadsetVolume {
+public:
+    HeadsetVolume();
+    ~HeadsetVolume();
+
+    // Re-reads the volume; `deviceId` is the runtime's playback device id (empty = default output).
+    // Cheap while the device stays the same.
+    void refresh(const std::wstring& deviceId);
+
+    bool valid() const { return m_valid; }
+    float level() const { return m_level; }  // 0..1, as Windows' volume slider shows it
+    bool muted() const { return m_muted; }
+    const std::wstring& deviceName() const { return m_name; }
+    bool isDefaultFallback() const { return m_fallback; }
+
+    void setLevel(float level);
+    void setMuted(bool muted);
+
+private:
+    struct Impl;
+    Impl* m_impl;
+    std::wstring m_requested;  // device id asked for last
+    std::wstring m_name;
+    bool m_valid = false, m_fallback = false, m_muted = false;
+    float m_level = 0;
+};
+
 }  // namespace pd
