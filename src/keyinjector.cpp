@@ -41,6 +41,10 @@ void sendInputs(INPUT* in, UINT count) {
 void KeyInjector::send(int key, bool down) {
     const KeyDef& k = keyboardKeys()[key];
     if (k.kind == KeyKind::Hide || k.kind == KeyKind::Language || k.vk == 0) return;
+    if (m_sink) {
+        if (down) m_sink(k.vk);
+        return;
+    }
     INPUT in = keyInput(k.vk, down);
     sendInputs(&in, 1);
 }
@@ -116,6 +120,21 @@ void KeyInjector::toggleLatch(int key) {
     }
     if (m_repeatKey == key) m_repeatKey = -1;  // latched keys don't repeat
     sync();
+}
+
+void KeyInjector::setCapture(Sink sink) {
+    if (!sink && !m_sink) return;
+    releaseAll();
+    m_sink = std::move(sink);
+    LOG("keyboard: %s", m_sink ? "typing into the overlay" : "typing into Windows");
+}
+
+bool KeyInjector::vkDown(uint16_t vk) const {
+    const auto& keys = keyboardKeys();
+    for (size_t i = 0; i < keys.size(); ++i) {
+        if (m_down[i] && keys[i].vk == vk) return true;
+    }
+    return false;
 }
 
 bool KeyInjector::shiftDown() const {

@@ -20,6 +20,7 @@
 #include "keyboardpanel.h"
 #include "keyinjector.h"
 #include "panel.h"
+#include "quality.h"
 #include "recorder.h"
 #include "settings.h"
 #include "settingspanel.h"
@@ -112,6 +113,12 @@ private:
     void setAudioDefault(bool output, int index);
     void restoreAudio();
     void refreshHeadsetVolume();
+    void setSettingsTab(SettingsTab tab);
+    void setQualityView(QualityView view);
+    void openGameSettings(size_t index);
+    void onNameKey(uint16_t vk);
+    void createProfileFromName();
+    void chooseProfile(int index);
 
     pvrEnvHandle m_env = nullptr;
     pvrSessionHandle m_session = nullptr;
@@ -162,7 +169,7 @@ private:
 
     GamesPanel m_gamesPanel;
     bool m_gamesPanelOk = false;
-    GameLibrary m_games;           // games and Pimax headset settings (same service)
+    GameLibrary m_games;           // games, and the thread Pimax's service is called on
     std::vector<Game> m_gameList;  // snapshot used for drawing and hit testing
     uint64_t m_gameListVersion = 0;
     float m_gamesScroll = 0;       // pixels
@@ -174,6 +181,20 @@ private:
     double m_nextAudioRefresh = 0;
     HeadsetVolume m_headsetVolume;
     double m_nextVolumeRefresh = 0;
+
+    // Pimax settings, EVO profiles and per-game settings (Headset and Quality tabs, a game's page).
+    QualitySettings m_quality{m_games};
+    double m_nextQualityRefresh = 0;
+    QualityView m_qualityView = QualityView::Main;
+    float m_profileScroll = 0;
+    std::string m_confirmProfileId;  // waiting for "switch anyway" (unsaved changes)
+    std::string m_deleteProfileId;   // waiting for "delete"
+    std::wstring m_newName;          // new profile name, typed on the virtual keyboard
+    std::wstring m_newNameNote;
+    bool m_newNameError = false;
+    bool m_captureCaps = false;
+    bool m_keyboardForName = false;  // the keyboard was opened for the name (close it after)
+    std::wstring m_gameSettingsId, m_gameSettingsName;
 
     // Virtual keyboard below the toolbar.
     KeyboardPanel m_keyboardPanel;

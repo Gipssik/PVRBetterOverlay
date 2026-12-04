@@ -57,6 +57,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (mode == L"--preview-controllers") return pd::runControllerPreview(arg);
         if (mode == L"--crop-eye") return pd::cropRightEye(arg, arg2) ? 0 : 1;
         if (mode == L"--games") return pd::runGamesList(arg);
+        if (mode == L"--quality-test") return pd::runQualityTest(arg);
+        if (mode == L"--service-probe") return pd::runServiceProbe(arg);
         if (mode == L"--extract-frames") return pd::runExtractFrames(arg, arg2);
         if (mode == L"--check-update") return pd::Updater::runCheck();
         if (mode == L"--update-now") return pd::Updater::runCheck(true);

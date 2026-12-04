@@ -1,11 +1,14 @@
 #pragma once
 
-// The "Settings" sheet that slides up above the toolbar, with five tabs:
+// The "Settings" sheet that slides up above the toolbar, with six tabs:
 //   Display: size and distance sliders, curved/flat, environment, recenter, room setup
-//   Headset: speaker volume, Pimax brightness, render quality, Smart Smoothing, foveated rendering
+//   Headset: speaker volume, Pimax brightness and local dimming
+//   Quality: Pimax EVO profile (switch / save / revert / new), render quality, Quad Views, Center Rendering,
+//            Smart Smoothing; plus the profile list and the new-profile name views
 //   Audio:   Windows default output / input devices, and restoring the previous ones
 //   Updates: version, GitHub release check, update now / skip, automatic checks
 //   Tips:    how the controllers, the keyboard and the home button work
+// and one page without a tab, a game's own Pimax settings (opened from the gear on a game tile).
 // The overlay owns all values; this class lays out, hit tests and draws.
 
 #include <string>
@@ -19,6 +22,7 @@ enum class SettingsControl {
     None,
     TabDisplay,
     TabHeadset,
+    TabQuality,
     TabAudio,
     TabUpdates,
     TabTips,
@@ -33,9 +37,35 @@ enum class SettingsControl {
     HeadsetVolume,
     HeadsetMute,
     Brightness,
-    Quality,
+    LocalDimming,
+    // Quality tab
+    ProfileOpen,     // the profile button: opens the list
+    ProfileSave,
+    ProfileRevert,
+    ProfileNew,
+    ProfileBack,     // list -> main
+    ProfileItem,     // index = profile
+    ProfileDelete,   // index = profile (trash icon)
+    ProfileConfirm,  // switch despite unsaved changes / delete
+    ProfileCancel,
+    NameChip,        // index = suggestion
+    NameCreate,
+    NameCancel,
+    RenderRate,
+    QuadViews,        // index = option
+    CenterRendering,  // index = option
     SmartSmoothing,
-    Foveated,
+    // A game's settings
+    GameBack,
+    GameRender,      // index = option
+    GameRenderRate,
+    GameQuadViews,
+    GameCenterRendering,
+    GameSmoothing,
+    GameHalfRate,
+    GameReset,
+    GamePlay,
+    // Audio, Updates
     AudioOutput,  // index = device
     AudioInput,   // index = device
     AudioRestore,
@@ -52,12 +82,21 @@ struct SettingsHit {
     bool operator==(const SettingsHit&) const = default;
 };
 
-enum class SettingsTab { Display, Headset, Audio, Updates, Tips };
+enum class SettingsTab { Display, Headset, Quality, Audio, Updates, Tips, Game };
+enum class QualityView { Main, Profiles, NewProfile };
 
 class SettingsPanel {
 public:
     static constexpr int kWidth = 1600;
     static constexpr int kHeight = 1000;
+
+    // A row of choices (Quad Views levels...): labels, which one is on (-1 = none), and whether it can be used.
+    struct Choice {
+        std::vector<std::wstring> labels;
+        int selected = -1;
+        bool enabled = true;
+        bool operator==(const Choice&) const = default;
+    };
 
     struct State {
         SettingsTab tab = SettingsTab::Display;
@@ -76,13 +115,51 @@ public:
         std::wstring volumeText;
         bool muted = false;
         std::wstring volumeNote;  // which device the slider controls
-        bool headsetValid = false;
+        bool pimaxValid = false;  // Pimax's service answered
+        bool pimaxLoaded = false;
         float brightness = 0.5f;
         std::wstring brightnessText;
-        float quality = 0.5f;
-        std::wstring qualityText;
+        bool dimmingSupported = false;
+        bool dimmingLocked = false;
+        float dimming = 1.0f;
+        std::wstring dimmingText, dimmingNote;
+        std::wstring headsetNote;  // where these settings are saved
+        // Quality
+        QualityView qualityView = QualityView::Main;
+        bool profilesAvailable = false;
+        std::wstring profileTitle;
+        bool profileModified = false;
+        bool profileIsDefault = false;
+        bool profileBusy = false;
+        std::wstring profileMessage;
+        bool profileMessageError = false;
+        std::vector<std::wstring> profileTitles;
+        int currentProfile = -1;
+        float profileScroll = 0;      // pixels
+        int confirmProfile = -1;      // waiting for "switch anyway"
+        int deleteProfile = -1;       // waiting for "delete"
+        std::vector<bool> profileDeletable;  // not Default, not the active one (as in EVO)
+        std::wstring newName;
+        bool caret = true;
+        std::wstring newNameNote;
+        bool newNameError = false;
+        std::vector<std::wstring> nameChips;
+        float renderRate = 0.5f;      // slider position
+        std::wstring renderText;
+        Choice quad, center;
+        std::wstring quadNote, centerNote;
+        bool aswAvailable = true;
         bool smartSmoothing = false;
-        bool foveated = false;
+        std::wstring qualityNote;
+        // A game's settings
+        std::wstring gameName;
+        bool gameLoaded = false;
+        Choice gameRender, gameQuad, gameCenter;
+        bool gameCustomRate = false;
+        float gameRenderRate = 0.5f;  // slider position
+        std::wstring gameRenderText;
+        bool gameSmoothing = false, gameHalfRate = false, gameAswAvailable = true;
+        std::wstring gameNote;
         // Audio
         std::vector<std::wstring> outputs, inputs;
         int defaultOutput = -1, defaultInput = -1;
@@ -110,6 +187,9 @@ public:
     SettingsHit hitTest(float u, float v, const State& state) const;
     // Slider position 0..1 for a horizontal panel coordinate (all sliders share one track).
     float sliderValueAt(float u) const;
+    // How far the profile list scrolls (pixels).
+    static float maxProfileScroll(size_t count);
+    static bool isSlider(SettingsControl control);
 
     bool update(const State& state);
     ID3D11Texture2D* drawPreview(const State& state);
@@ -118,13 +198,20 @@ public:
 
 private:
     void draw(const State& s);
-    void drawTab(SettingsControl control, const wchar_t* label, bool active, const State& s);
+    void drawTab(const D2D1_RECT_F& r, SettingsControl control, const wchar_t* label, bool active, const State& s);
     void drawSlider(float y, SettingsControl control, const wchar_t* label, float value, const std::wstring& text,
-                    const State& s);
+                    const State& s, bool enabled = true);
     void drawToggle(float y, SettingsControl control, const wchar_t* label, bool on, const State& s,
-                    const wchar_t* note = nullptr);
+                    const wchar_t* note = nullptr, bool enabled = true);
     void drawButton(const D2D1_RECT_F& r, SettingsControl control, const wchar_t* icon, const wchar_t* label,
-                    bool on, const State& s, int index = -1);
+                    bool on, const State& s, int index = -1, bool enabled = true);
+    void drawChoice(float y, SettingsControl control, const wchar_t* label, const Choice& choice, const State& s);
+    void drawNote(const D2D1_RECT_F& r, const std::wstring& text, const D2D1_COLOR_F& color);
+    void drawHeadset(const State& s);
+    void drawQuality(const State& s);
+    void drawProfiles(const State& s);
+    void drawNewProfile(const State& s);
+    void drawGame(const State& s);
     void drawUpdates(const State& s);
     void drawTips();
     void drawDeviceList(float x, const wchar_t* title, const std::vector<std::wstring>& names, int selected,
@@ -132,7 +219,7 @@ private:
 
     UiSurface m_surface;
     winrt::com_ptr<IDWriteTextFormat> m_tabFormat, m_labelFormat, m_valueFormat, m_buttonFormat, m_noteFormat,
-        m_iconFormat, m_listFormat, m_titleFormat, m_paraFormat, m_headFormat;
+        m_iconFormat, m_listFormat, m_titleFormat, m_paraFormat, m_headFormat, m_choiceFormat, m_fieldFormat, m_closeIconFormat;
     State m_drawn;
     bool m_hasImage = false;
 };

@@ -13,6 +13,7 @@
 #include <shellapi.h>
 
 #include "log.h"
+#include "pimaxconfig.h"
 
 namespace pd {
 
@@ -32,7 +33,7 @@ constexpr int kSheetId = 1;
 constexpr int kKeyboardId = 2;
 constexpr double kUpdateConfirmSeconds = 20;  // a freshly updated version that runs this long is kept
 constexpr float kMinDistanceM = 0.5f, kMaxDistanceM = 4.0f;
-constexpr float kMinQuality = 0.5f, kMaxQuality = 1.5f;  // render quality slider (pixels per display pixel)
+constexpr float kMinQuality = 0.5f, kMaxQuality = 2.0f;  // render scale sliders (pixels per display pixel)
 constexpr double kIdleSampleSeconds = 0.1;
 constexpr double kIdleConfigReadSeconds = 10.0;  // picks up Pimax Play changes to the timeout
 constexpr int kDefaultScreenOffSeconds = 120;     // Pimax's default screen_off_timeout_second
@@ -663,6 +664,7 @@ void Overlay::openSheet(Sheet sheet) {
     if (m_sheet == sheet) return;
     m_sheet = sheet;
     LOG("sheet: %s", sheet == Sheet::Games ? "games" : sheet == Sheet::Settings ? "settings" : "closed");
+    setQualityView(QualityView::Main);  // a half-typed profile name doesn't survive closing
     if (sheet == Sheet::None) return;
     // Switching straight from one sheet to the other swaps the content in place.
     m_sheetShown = sheet;
@@ -673,10 +675,136 @@ void Overlay::openSheet(Sheet sheet) {
         m_games.refresh();
         m_gamesScroll = 0;
     } else {
-        m_games.readHeadsetSettings();
+        m_quality.refresh();
+        m_nextQualityRefresh = 0;
         m_audio.refresh();
         m_nextAudioRefresh = 0;
     }
+}
+
+void Overlay::setSettingsTab(SettingsTab tab) {
+    if (tab != m_settingsTab) setQualityView(QualityView::Main);
+    m_settingsTab = tab;
+    switch (tab) {
+        case SettingsTab::Headset:
+            m_quality.refresh();
+            refreshHeadsetVolume();
+            break;
+        case SettingsTab::Quality: m_quality.refresh(); break;
+        case SettingsTab::Audio: m_audio.refresh(); break;
+        default: break;
+    }
+}
+
+void Overlay::setQualityView(QualityView view) {
+    if (view == m_qualityView) return;
+    if (m_qualityView == QualityView::NewProfile) {
+        m_keys.setCapture(nullptr);
+        if (m_keyboardForName) setKeyboardOpen(false);
+        m_keyboardForName = false;
+    }
+    m_qualityView = view;
+    m_confirmProfileId.clear();
+    m_deleteProfileId.clear();
+    m_quality.clearMessage();
+    if (view == QualityView::Profiles) {
+        m_profileScroll = 0;
+        m_quality.refresh();
+    } else if (view == QualityView::NewProfile) {
+        m_newName.clear();
+        m_newNameNote = L"Type the name on the virtual keyboard. Enter creates the profile, Esc cancels.";
+        m_newNameError = false;
+        m_captureCaps = false;
+        if (m_gameList.empty()) m_games.refresh();  // name suggestions
+        m_keyboardForName = !m_keyboardOpen;
+        setKeyboardOpen(true);
+        m_keys.setCapture([this](uint16_t vk) { onNameKey(vk); });
+    }
+    LOG("quality view: %s", view == QualityView::Main ? "main" : view == QualityView::Profiles ? "profiles" : "new profile");
+}
+
+void Overlay::onNameKey(uint16_t vk) {
+    switch (vk) {
+        case VK_BACK:
+            if (!m_newName.empty()) {
+                m_newName.pop_back();
+                if (!m_newName.empty() && IS_HIGH_SURROGATE(m_newName.back())) m_newName.pop_back();
+            }
+            m_newNameError = false;
+            return;
+        case VK_RETURN: createProfileFromName(); return;
+        case VK_ESCAPE: setQualityView(QualityView::Main); return;
+        case VK_CAPITAL: m_captureCaps = !m_captureCaps; return;
+        case VK_TAB:
+        case VK_LSHIFT:
+        case VK_RSHIFT:
+        case VK_LCONTROL:
+        case VK_RCONTROL:
+        case VK_LMENU:
+        case VK_RMENU:
+        case VK_LWIN:
+        case VK_RWIN: return;
+        default: break;
+    }
+    const bool ctrl = m_keys.vkDown(VK_LCONTROL) || m_keys.vkDown(VK_RCONTROL);
+    const bool alt = m_keys.vkDown(VK_LMENU) || m_keys.vkDown(VK_RMENU);
+    const bool altGr = m_keys.vkDown(VK_RMENU) || (ctrl && alt);
+    if ((ctrl || alt) && !altGr) return;  // shortcuts don't type
+    BYTE state[256] = {};
+    if (m_keys.shiftDown()) state[VK_SHIFT] = 0x80;
+    if (m_captureCaps) state[VK_CAPITAL] = 0x01;
+    if (altGr) state[VK_CONTROL] = state[VK_MENU] = 0x80;
+    HKL hkl = m_keyboardLayout ? reinterpret_cast<HKL>(m_keyboardLayout) : GetKeyboardLayout(0);
+    wchar_t buf[8] = {};
+    // Flag 4: leave the thread's dead-key state alone (Windows 10 1607+).
+    const int n = ToUnicodeEx(vk, MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, hkl), state, buf, 8, 4, hkl);
+    for (int i = 0; i < n; ++i) {
+        if (buf[i] >= 0x20 && buf[i] != 0x7F && m_newName.size() < 60) m_newName.push_back(buf[i]);
+    }
+    if (n > 0) m_newNameError = false;
+}
+
+void Overlay::createProfileFromName() {
+    const QualityState q = m_quality.state();
+    std::vector<std::wstring> titles;
+    for (const auto& p : q.profiles) titles.push_back(p.title);
+    const auto error = pimax::validateProfileName(m_newName, titles);
+    if (error != pimax::NameError::None) {
+        m_newNameNote = pimax::nameErrorText(error);
+        m_newNameError = true;
+        return;
+    }
+    m_quality.createProfile(m_newName);
+    setQualityView(QualityView::Main);
+}
+
+void Overlay::chooseProfile(int index) {
+    const QualityState q = m_quality.state();
+    if (index < 0 || index >= static_cast<int>(q.profiles.size())) return;
+    const std::string& id = q.profiles[index].id;
+    if (id == q.currentId) {
+        setQualityView(QualityView::Main);
+        return;
+    }
+    m_deleteProfileId.clear();
+    if (q.modified && m_confirmProfileId != id) {
+        m_confirmProfileId = id;  // ask first: switching drops the unsaved changes
+        return;
+    }
+    LOG("profile: switching to %s", id.c_str());
+    m_quality.switchProfile(id);
+    setQualityView(QualityView::Main);
+}
+
+void Overlay::openGameSettings(size_t index) {
+    if (index >= m_gameList.size()) return;
+    const Game& game = m_gameList[index];
+    LOG("game settings: %ls (%ls)", game.name.c_str(), game.id.c_str());
+    m_gameSettingsId = game.id;
+    m_gameSettingsName = game.name;
+    m_quality.loadGame(game.id);
+    setSettingsTab(SettingsTab::Game);
+    openSheet(Sheet::Settings);
 }
 
 // ---- Actions ---------------------------------------------------------------------------------------------
@@ -772,6 +900,7 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
                         launchRoomSetup();
                         break;
                     case PanelElement::Settings:
+                        if (m_settingsTab == SettingsTab::Game) setSettingsTab(SettingsTab::Quality);
                         openSheet(m_sheet == Sheet::Settings ? Sheet::None : Sheet::Settings);
                         break;
                     default: break;
@@ -792,6 +921,8 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
                                      m_gamesPanel.hitTest(r.panelU, r.panelV, m_gamesScroll, m_gameList.size()) == pressed;
                 if (stillOn && pressed == GamesPanel::kClose) {
                     openSheet(Sheet::None);
+                } else if (stillOn && GamesPanel::isGear(pressed)) {
+                    openGameSettings(static_cast<size_t>(GamesPanel::gearTile(pressed)));
                 } else if (stillOn && pressed >= 0 && pressed < static_cast<int>(m_gameList.size())) {
                     const Game& game = m_gameList[pressed];
                     LOG("launching %ls (%ls)", game.name.c_str(), game.id.c_str());
@@ -804,9 +935,7 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
         } else {
             // Settings: sliders follow the ray across the sheet's plane while held (even past its edges).
             const SettingsControl c = m_sheetPressed.control;
-            const bool isSlider = c == SettingsControl::SizeSlider || c == SettingsControl::DistanceSlider ||
-                                  c == SettingsControl::Brightness || c == SettingsControl::Quality ||
-                                  c == SettingsControl::HeadsetVolume;
+            const bool isSlider = SettingsPanel::isSlider(c);
             float t, u, v;
             if (isSlider && r.tracked && rayQuad(r.origin, r.dir, sheet.pose, sheet.widthM, sheet.heightM, t, u, v)) {
                 const float value = m_settingsPanel.sliderValueAt(u);
@@ -817,7 +946,12 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
                         break;
                     case SettingsControl::Brightness: {
                         const int b = static_cast<int>(std::lround(value * 100));
-                        if (b != m_games.headsetSettings().brightness) m_games.setBrightness(b);
+                        if (b != m_quality.state().brightness) m_quality.setBrightness(b);
+                        break;
+                    }
+                    case SettingsControl::LocalDimming: {
+                        const float d = std::round(value * 10) / 10;
+                        if (std::fabs(d - m_quality.state().dimming) > 0.001f) m_quality.setLocalDimming(d);
                         break;
                     }
                     case SettingsControl::HeadsetVolume: {
@@ -827,9 +961,17 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
                         }
                         break;
                     }
-                    case SettingsControl::Quality: {
+                    case SettingsControl::RenderRate: {
                         const float q = std::round((kMinQuality + value * (kMaxQuality - kMinQuality)) * 20.0f) / 20.0f;
-                        if (std::fabs(q - m_games.headsetSettings().renderQuality) > 0.001f) m_games.setRenderQuality(q);
+                        const QualityState qs = m_quality.state();
+                        if (std::fabs(q - qs.renderRate) > 0.001f || qs.renderLevel != pimax::kRenderCustom) {
+                            m_quality.setRenderRate(q);
+                        }
+                        break;
+                    }
+                    case SettingsControl::GameRenderRate: {
+                        const float q = std::round((kMinQuality + value * (kMaxQuality - kMinQuality)) * 20.0f) / 20.0f;
+                        if (std::fabs(q - m_quality.game().renderRate) > 0.001f) m_quality.setGameRenderRate(q);
                         break;
                     }
                     default: break;
@@ -856,6 +998,27 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
             }
         }
         m_gamesScroll = std::clamp(m_gamesScroll + scroll, 0.0f, m_gamesPanel.maxScroll(m_gameList.size()));
+    }
+    // ...and the profile list.
+    const bool settingsOpen = sheet.enabled && m_sheetShown == Sheet::Settings;
+    if (settingsOpen && m_settingsTab == SettingsTab::Quality && m_qualityView == QualityView::Profiles) {
+        float scroll = 0;
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.onPanel && r.panelId == kSheetId) {
+                const float y = input.JoyStick[h].y;
+                if (std::fabs(y) > 0.2f) scroll -= y * 1000.0f * dt;
+            }
+        }
+        m_profileScroll = std::clamp(m_profileScroll + scroll, 0.0f,
+                                     SettingsPanel::maxProfileScroll(m_quality.state().profiles.size()));
+    }
+
+    // Pimax settings can change in Pimax EVO meanwhile; follow them while they're on screen (not mid-drag).
+    if (settingsOpen && (m_settingsTab == SettingsTab::Headset || m_settingsTab == SettingsTab::Quality) &&
+        now >= m_nextQualityRefresh && m_sheetHand < 0) {
+        if (m_nextQualityRefresh != 0) m_quality.refresh();
+        m_nextQualityRefresh = now + 3.0;
     }
 
     // The volume can change elsewhere too (Windows flyout, a game); follow it while it's on screen.
@@ -911,21 +1074,122 @@ void Overlay::updateKeyboardInput(const PanelTarget& keyboard, const pvrInputSta
 }
 
 void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, double now) {
-    const HeadsetSettings hs = m_games.headsetSettings();
+    const QualityState q = m_quality.state();
+    const GameQuality g = m_quality.game();
     switch (hit.control) {
-        case SettingsControl::TabDisplay: m_settingsTab = SettingsTab::Display; break;
-        case SettingsControl::TabHeadset:
-            m_settingsTab = SettingsTab::Headset;
-            m_games.readHeadsetSettings();
-            refreshHeadsetVolume();
-            break;
+        case SettingsControl::TabDisplay: setSettingsTab(SettingsTab::Display); break;
+        case SettingsControl::TabHeadset: setSettingsTab(SettingsTab::Headset); break;
+        case SettingsControl::TabQuality: setSettingsTab(SettingsTab::Quality); break;
+        case SettingsControl::TabAudio: setSettingsTab(SettingsTab::Audio); break;
+        case SettingsControl::TabUpdates: setSettingsTab(SettingsTab::Updates); break;
+        case SettingsControl::TabTips: setSettingsTab(SettingsTab::Tips); break;
         case SettingsControl::HeadsetMute:
             m_headsetVolume.setMuted(!m_headsetVolume.muted());
             LOG("audio: headset %s", m_headsetVolume.muted() ? "muted" : "unmuted");
             break;
-        case SettingsControl::TabAudio:
-            m_settingsTab = SettingsTab::Audio;
-            m_audio.refresh();
+        // Quality tab
+        case SettingsControl::ProfileOpen: setQualityView(QualityView::Profiles); break;
+        case SettingsControl::ProfileBack: setQualityView(QualityView::Main); break;
+        case SettingsControl::ProfileNew: setQualityView(QualityView::NewProfile); break;
+        case SettingsControl::ProfileSave:
+            // EVO's Default profile can't be overwritten: save the changes as a new profile instead.
+            if (q.currentIsDefault()) {
+                setQualityView(QualityView::NewProfile);
+            } else {
+                LOG("profile: saving %s", q.currentId.c_str());
+                m_quality.saveProfile();
+            }
+            break;
+        case SettingsControl::ProfileRevert:
+            LOG("profile: reverting %s", q.currentId.c_str());
+            m_quality.revertProfile();
+            break;
+        case SettingsControl::ProfileItem: chooseProfile(hit.index); break;
+        case SettingsControl::ProfileDelete:
+            // EVO keeps the Default profile and the active one; the list only offers the others.
+            if (hit.index >= 0 && hit.index < static_cast<int>(q.profiles.size()) && !q.profiles[hit.index].isDefault() &&
+                q.profiles[hit.index].id != q.currentId) {
+                m_deleteProfileId = q.profiles[hit.index].id;
+                m_confirmProfileId.clear();
+            }
+            break;
+        case SettingsControl::ProfileConfirm:
+            if (!m_deleteProfileId.empty()) {
+                LOG("profile: deleting %s", m_deleteProfileId.c_str());
+                m_quality.deleteProfile(m_deleteProfileId);
+                m_deleteProfileId.clear();
+                break;
+            }
+            for (int i = 0; i < static_cast<int>(q.profiles.size()); ++i) {
+                if (q.profiles[i].id == m_confirmProfileId) chooseProfile(i);
+            }
+            break;
+        case SettingsControl::ProfileCancel:
+            m_confirmProfileId.clear();
+            m_deleteProfileId.clear();
+            break;
+        case SettingsControl::NameChip: {
+            const auto chips = settingsState().nameChips;
+            if (hit.index >= 0 && hit.index < static_cast<int>(chips.size())) {
+                m_newName = chips[hit.index];
+                m_newNameError = false;
+            }
+            break;
+        }
+        case SettingsControl::NameCreate: createProfileFromName(); break;
+        case SettingsControl::NameCancel: setQualityView(QualityView::Main); break;
+        case SettingsControl::QuadViews: {
+            const auto& options = pimax::quadViewsOptions();
+            if (hit.index >= 0 && hit.index < static_cast<int>(options.size())) m_quality.setQuadViews(options[hit.index].value);
+            break;
+        }
+        case SettingsControl::CenterRendering: {
+            const auto& options = pimax::centerRenderingOptions();
+            if (hit.index >= 0 && hit.index < static_cast<int>(options.size())) {
+                m_quality.setCenterRendering(options[hit.index].value);
+            }
+            break;
+        }
+        case SettingsControl::SmartSmoothing: m_quality.setSmartSmoothing(!q.smartSmoothing); break;
+        // A game's settings
+        case SettingsControl::GameBack: {
+            const float scroll = m_gamesScroll;
+            openSheet(Sheet::Games);
+            m_gamesScroll = scroll;
+            setSettingsTab(SettingsTab::Quality);
+            break;
+        }
+        case SettingsControl::GameRender: {
+            const auto& options = pimax::renderPresetOptions();
+            if (hit.index >= 0 && hit.index < static_cast<int>(options.size())) {
+                m_quality.setGameRenderLevel(options[hit.index].value);
+            }
+            break;
+        }
+        case SettingsControl::GameQuadViews: {
+            const auto& options = pimax::quadViewsOptions();
+            if (hit.index >= 0 && hit.index < static_cast<int>(options.size())) {
+                m_quality.setGameQuadViews(options[hit.index].value);
+            }
+            break;
+        }
+        case SettingsControl::GameCenterRendering: {
+            const auto& options = pimax::centerRenderingOptions();
+            if (hit.index >= 0 && hit.index < static_cast<int>(options.size())) {
+                m_quality.setGameCenterRendering(options[hit.index].value);
+            }
+            break;
+        }
+        case SettingsControl::GameSmoothing: m_quality.setGameSmartSmoothing(!g.smartSmoothing); break;
+        case SettingsControl::GameHalfRate: m_quality.setGameHalfRate(!g.halfRate); break;
+        case SettingsControl::GameReset:
+            LOG("game settings: reset %ls", m_gameSettingsId.c_str());
+            m_quality.resetGame();
+            break;
+        case SettingsControl::GamePlay:
+            LOG("launching %ls (%ls)", m_gameSettingsName.c_str(), m_gameSettingsId.c_str());
+            m_games.launch(m_gameSettingsId);
+            openSheet(Sheet::None);
             break;
         case SettingsControl::Close: openSheet(Sheet::None); break;
         case SettingsControl::Curved:
@@ -942,13 +1206,9 @@ void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, doub
             openSheet(Sheet::None);
             launchRoomSetup();
             break;
-        case SettingsControl::SmartSmoothing: m_games.setSmartSmoothing(!hs.smartSmoothing); break;
-        case SettingsControl::Foveated: m_games.setFoveated(!hs.foveated); break;
         case SettingsControl::AudioOutput: setAudioDefault(true, hit.index); break;
         case SettingsControl::AudioInput: setAudioDefault(false, hit.index); break;
         case SettingsControl::AudioRestore: restoreAudio(); break;
-        case SettingsControl::TabUpdates: m_settingsTab = SettingsTab::Updates; break;
-        case SettingsControl::TabTips: m_settingsTab = SettingsTab::Tips; break;
         case SettingsControl::UpdateCheck: m_updater.checkNow(); break;
         case SettingsControl::UpdateInstall: m_updater.install(); break;
         case SettingsControl::UpdateSkip: {
@@ -1058,15 +1318,93 @@ SettingsPanel::State Overlay::settingsState() const {
     s.curved = m_settings.layout.curved;
     s.environment = m_settings.environment;
 
-    const HeadsetSettings hs = m_games.headsetSettings();
-    s.headsetValid = hs.valid;
-    s.brightness = hs.brightness / 100.0f;
-    s.brightnessText = std::to_wstring(hs.brightness);
-    s.quality = (hs.renderQuality - kMinQuality) / (kMaxQuality - kMinQuality);
-    swprintf(text, 32, L"%d%%", static_cast<int>(std::lround(hs.renderQuality * 100)));
-    s.qualityText = text;
-    s.smartSmoothing = hs.smartSmoothing;
-    s.foveated = hs.foveated;
+    // Pimax settings
+    const QualityState q = m_quality.state();
+    auto percent = [](float v) { return std::to_wstring(std::lround(v * 100)) + L"%"; };
+    auto choice = [](const std::vector<pimax::Option>& options, int value, bool enabled) {
+        SettingsPanel::Choice c;
+        for (size_t i = 0; i < options.size(); ++i) {
+            c.labels.push_back(options[i].label);
+            if (options[i].value == value) c.selected = static_cast<int>(i);
+        }
+        c.enabled = enabled;
+        return c;
+    };
+    s.pimaxLoaded = q.loaded;
+    s.pimaxValid = q.valid;
+    s.brightness = q.brightness / 100.0f;
+    s.brightnessText = std::to_wstring(q.brightness);
+    s.dimmingSupported = q.dimmingSupported;
+    s.dimmingLocked = q.dimmingLocked;
+    s.dimming = q.dimming;
+    s.dimmingText = percent(q.dimming);
+    s.dimmingNote = q.dimmingNote;
+    const std::wstring profile = q.currentTitle();
+    s.headsetNote = q.profilesAvailable
+                        ? L"Brightness and local dimming are part of the Pimax EVO profile (" + profile + L", Quality tab)."
+                        : L"These are Pimax's global settings.";
+
+    s.qualityView = m_qualityView;
+    s.profilesAvailable = q.profilesAvailable;
+    s.profileTitle = profile;
+    s.profileModified = q.modified;
+    s.profileIsDefault = q.currentIsDefault();
+    s.profileBusy = q.busy;
+    s.profileMessage = q.message;
+    s.profileMessageError = q.messageError;
+    for (size_t i = 0; i < q.profiles.size(); ++i) {
+        s.profileTitles.push_back(q.profiles[i].title);
+        if (q.profiles[i].id == q.currentId) s.currentProfile = static_cast<int>(i);
+        if (q.profiles[i].id == m_confirmProfileId) s.confirmProfile = static_cast<int>(i);
+        if (q.profiles[i].id == m_deleteProfileId) s.deleteProfile = static_cast<int>(i);
+        s.profileDeletable.push_back(!q.profiles[i].isDefault() && q.profiles[i].id != q.currentId);
+    }
+    s.profileScroll = m_profileScroll;
+    if (m_qualityView == QualityView::NewProfile) {
+        s.newName = m_newName;
+        s.caret = GetTickCount64() % 1000 < 600;
+        s.newNameNote = m_newNameNote;
+        s.newNameError = m_newNameError;
+        // Suggestions: game names that aren't profiles yet.
+        for (const Game& game : m_gameList) {
+            if (s.nameChips.size() >= 6) break;
+            const bool taken = std::any_of(q.profiles.begin(), q.profiles.end(), [&](const ProfileInfo& p) {
+                return _wcsicmp(p.title.c_str(), game.name.c_str()) == 0;
+            });
+            if (!taken && !game.name.empty()) s.nameChips.push_back(game.name);
+        }
+    }
+    s.renderRate = (q.renderRate - kMinQuality) / (kMaxQuality - kMinQuality);
+    s.renderText = q.renderLevel == -1 ? std::wstring(L"Auto") : percent(q.renderRate);
+    s.quad = choice(pimax::quadViewsOptions(), q.quadLevel, q.quadSupported && !q.quadBlocked);
+    s.quadNote = !q.quadSupported                     ? L"Not supported by this headset."
+                 : q.quadBlocked                      ? L"Turn off FOV cropping in Pimax EVO to use Quad Views."
+                 : q.quadLevel == pimax::kQuadViewsCustom ? L"Custom (set in Pimax EVO). Only for OpenXR games that support it."
+                                                      : L"Only for OpenXR games that support Quad Views.";
+    s.center = choice(pimax::centerRenderingOptions(), q.centerLevel, q.centerSupported);
+    s.centerNote = q.centerSupported ? L"Renders the edges of the view at a lower resolution." : L"Not supported by this headset.";
+    s.aswAvailable = q.aswAvailable;
+    s.smartSmoothing = q.smartSmoothing;
+    s.qualityNote = L"Games pick up changes when they start. A game can also have its own settings: the gear on its tile in Games.";
+
+    // A game's settings
+    const GameQuality g = m_quality.game();
+    s.gameName = m_gameSettingsName;
+    s.gameLoaded = g.loaded && g.gameId == m_gameSettingsId;
+    s.gameRender = choice(pimax::renderPresetOptions(), g.renderLevel, true);
+    s.gameCustomRate = g.renderLevel == pimax::kRenderCustom;
+    s.gameRenderRate = (g.renderRate - kMinQuality) / (kMaxQuality - kMinQuality);
+    s.gameRenderText = s.gameCustomRate      ? percent(g.renderRate)
+                       : g.renderLevel == -1 ? std::wstring(L"Auto: the resolution Pimax recommends.")
+                                             : L"Render scale " + percent(pimax::renderPresetRate(g.renderLevel)) + L".";
+    s.gameQuad = choice(pimax::quadViewsOptions(), g.quadLevel, true);
+    s.gameCenter = choice(pimax::centerRenderingOptions(), g.centerLevel, g.centerSupported);
+    s.gameSmoothing = g.smartSmoothing;
+    s.gameHalfRate = g.halfRate;
+    s.gameAswAvailable = g.aswAvailable;
+    s.gameNote = g.ownSettings ? L"Pimax applies these when it starts the game: from Pimax EVO, Pimax Play or Games here."
+                               : L"No settings of its own yet: the game starts with the global ones, shown here. Change one to "
+                                 L"give it its own.";
 
     s.volumeValid = m_headsetVolume.valid();
     s.volume = m_headsetVolume.level();
@@ -1168,7 +1506,7 @@ KeyboardPanel::State Overlay::keyboardState() const {
     }
     s.layout = m_keyboardLayout;
     s.shift = m_keys.shiftDown();
-    s.caps = m_capsOn;
+    s.caps = m_keys.capturing() ? m_captureCaps : m_capsOn;
     return s;
 }
 
@@ -1236,7 +1574,8 @@ void Overlay::updateIdle(double now, bool mounted) {
 // Developer commands, for testing and for taking screenshots without wearing the headset. Write one
 // command per line to %LOCALAPPDATA%\PVRBetterOverlay\command.request; the file is consumed when read.
 //   record-test             silent 5 s recording        screenshot          right-eye PNG
-//   sheet games|settings|none                           tab display|headset|audio|updates|tips
+//   sheet games|settings|none                           tab display|headset|quality|audio|updates|tips
+//   quality-view main|profiles|new   profile-name <ascii>   game-settings <tile index>
 //   theater on|off          show on|off                 passthrough         (toggle)
 //   recenter [full]         awake on|off                (awake keeps the screen from turning off)
 //   controllers on|off      (hide controller models and lasers)
@@ -1294,16 +1633,18 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
     } else if (cmd == "sheet") {
         openSheet(arg == "games" ? Sheet::Games : arg == "settings" ? Sheet::Settings : Sheet::None);
     } else if (cmd == "tab") {
-        m_settingsTab = arg == "headset"   ? SettingsTab::Headset
-                        : arg == "audio"   ? SettingsTab::Audio
-                        : arg == "updates" ? SettingsTab::Updates
-                        : arg == "tips"    ? SettingsTab::Tips
-                                           : SettingsTab::Display;
-        if (m_settingsTab == SettingsTab::Headset) {
-            m_games.readHeadsetSettings();
-            refreshHeadsetVolume();
-        }
-        if (m_settingsTab == SettingsTab::Audio) m_audio.refresh();
+        setSettingsTab(arg == "headset"   ? SettingsTab::Headset
+                       : arg == "quality" ? SettingsTab::Quality
+                       : arg == "audio"   ? SettingsTab::Audio
+                       : arg == "updates" ? SettingsTab::Updates
+                       : arg == "tips"    ? SettingsTab::Tips
+                                          : SettingsTab::Display);
+    } else if (cmd == "quality-view") {
+        setQualityView(arg == "profiles" ? QualityView::Profiles : arg == "new" ? QualityView::NewProfile : QualityView::Main);
+    } else if (cmd == "profile-name") {
+        m_newName = std::wstring(arg.begin(), arg.end());
+    } else if (cmd == "game-settings") {
+        openGameSettings(static_cast<size_t>(std::atoi(arg.c_str())));
     } else if (cmd == "volume") {
         refreshHeadsetVolume();
         if (arg == "mute" || arg == "unmute") {

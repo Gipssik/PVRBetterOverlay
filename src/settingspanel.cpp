@@ -9,16 +9,24 @@ namespace pd {
 
 namespace {
 // Layout in canvas pixels.
-constexpr D2D1_RECT_F kTabDisplay{40, 28, 290, 108};
-constexpr D2D1_RECT_F kTabHeadset{302, 28, 552, 108};
-constexpr D2D1_RECT_F kTabAudio{564, 28, 814, 108};
-constexpr D2D1_RECT_F kTabUpdates{826, 28, 1076, 108};
-constexpr D2D1_RECT_F kTabTips{1088, 28, 1338, 108};
-constexpr D2D1_RECT_F kCloseRect{1430, 28, 1560, 108};
+constexpr float kTabTop = 28, kTabBottom = 108, kTabLeft = 40, kTabW = 215, kTabGap = 10;
+constexpr SettingsControl kTabControls[] = {SettingsControl::TabDisplay, SettingsControl::TabHeadset,
+                                            SettingsControl::TabQuality, SettingsControl::TabAudio,
+                                            SettingsControl::TabUpdates, SettingsControl::TabTips};
+constexpr const wchar_t* kTabLabels[] = {L"Display", L"Headset", L"Quality", L"Audio", L"Updates", L"Tips"};
+constexpr SettingsTab kTabTabs[] = {SettingsTab::Display, SettingsTab::Headset, SettingsTab::Quality,
+                                    SettingsTab::Audio,   SettingsTab::Updates, SettingsTab::Tips};
+constexpr D2D1_RECT_F kCloseRect{1480, 28, 1560, 108};
 constexpr float kLabelLeft = 60, kTrackLeft = 470, kTrackRight = 1310, kValueRight = 1540;
 constexpr float kRowH = 110;
 constexpr float kRow[] = {190, 310, 430, 550, 670};
 constexpr float kToggleW = 120, kToggleH = 64;
+constexpr float kChoiceH = 72, kChoiceGap = 8;
+
+D2D1_RECT_F tabRect(int i) {
+    const float left = kTabLeft + i * (kTabW + kTabGap);
+    return {left, kTabTop, left + kTabW, kTabBottom};
+}
 
 // Display tab buttons.
 constexpr D2D1_RECT_F kCurvedRect{470, 400, 730, 460};
@@ -27,8 +35,47 @@ constexpr D2D1_RECT_F kRecenterRect{60, 760, 480, 900};
 constexpr D2D1_RECT_F kRoomSetupRect{500, 760, 920, 900};
 
 // Headset tab rows.
-constexpr float kHsVolume = 190, kHsBrightness = 340, kHsQuality = 460, kHsSmoothing = 620, kHsFoveated = 740;
+constexpr float kHsVolume = 190, kHsBrightness = 340, kHsDimming = 480;
 constexpr D2D1_RECT_F kMuteRect{330, kHsVolume - 40, 420, kHsVolume + 40};
+constexpr D2D1_RECT_F kHeadsetNoteRect{60, 860, 1540, 960};
+
+// Quality tab.
+constexpr float kProfileRow = 200;
+constexpr D2D1_RECT_F kProfileButton{470, 160, 1000, 240};
+constexpr D2D1_RECT_F kSaveRect{1015, 160, 1185, 240};
+constexpr D2D1_RECT_F kRevertRect{1195, 160, 1365, 240};
+constexpr D2D1_RECT_F kNewRect{1375, 160, 1540, 240};
+constexpr D2D1_RECT_F kStatusRect{470, 248, 1540, 296};
+constexpr float kQRender = 380, kQQuad = 505, kQCenter = 640, kQSmoothing = 770;
+constexpr D2D1_RECT_F kQualityNoteRect{60, 850, 1540, 980};
+
+// Profile list.
+constexpr D2D1_RECT_F kListBack{60, 160, 300, 240};
+constexpr D2D1_RECT_F kListTitle{330, 160, 1000, 240};
+constexpr D2D1_RECT_F kListNew{1180, 160, 1540, 240};
+constexpr D2D1_RECT_F kConfirmText{60, 150, 1050, 250};
+constexpr D2D1_RECT_F kConfirmRect{1080, 160, 1300, 240};
+constexpr D2D1_RECT_F kConfirmCancel{1320, 160, 1540, 240};
+constexpr float kPlTop = 275, kPlBottom = 975, kPlPitch = 86, kPlRowH = 76;
+
+// New profile.
+constexpr D2D1_RECT_F kNewTitle{60, 150, 1000, 250};
+constexpr D2D1_RECT_F kFieldRect{60, 270, 1540, 370};
+constexpr D2D1_RECT_F kFieldNote{60, 382, 1540, 425};
+constexpr D2D1_RECT_F kChipsLabel{60, 455, 1540, 500};
+constexpr float kChipTop = 510, kChipPitchY = 95, kChipH = 80, kChipPitchX = 500, kChipW = 480;
+constexpr int kMaxChips = 6;
+constexpr D2D1_RECT_F kCreateRect{60, 840, 480, 940};
+constexpr D2D1_RECT_F kCancelRect{500, 840, 920, 940};
+constexpr D2D1_RECT_F kCreateNote{950, 835, 1540, 945};
+
+// A game's settings.
+constexpr D2D1_RECT_F kGameBack{40, 28, 290, 108};
+constexpr D2D1_RECT_F kGameTitle{320, 28, 1400, 108};
+constexpr float kGRender = 200, kGRate = 310, kGQuad = 410, kGCenter = 520, kGSmooth = 650, kGHalf = 760;
+constexpr D2D1_RECT_F kResetRect{60, 840, 440, 940};
+constexpr D2D1_RECT_F kPlayRect{460, 840, 840, 940};
+constexpr D2D1_RECT_F kGameNote{870, 835, 1540, 945};
 
 // Audio tab.
 constexpr float kListLeft[2] = {50, 815}, kListW = 735, kListTop = 190, kItemH = 76;
@@ -49,14 +96,34 @@ const D2D1_COLOR_F kBackground{0.07f, 0.08f, 0.11f, 0.92f};
 const D2D1_COLOR_F kBorder{1, 1, 1, 0.08f};
 const D2D1_COLOR_F kText{0.93f, 0.94f, 0.97f, 1};
 const D2D1_COLOR_F kTextDim{0.62f, 0.66f, 0.74f, 1};
+const D2D1_COLOR_F kTextOff{0.62f, 0.66f, 0.74f, 0.45f};
 const D2D1_COLOR_F kAccent{0.36f, 0.62f, 1.0f, 1};
 const D2D1_COLOR_F kHighlight{0.55f, 0.76f, 1.0f, 1};
+const D2D1_COLOR_F kWarn{1.0f, 0.80f, 0.45f, 1};
 const D2D1_COLOR_F kError{1.0f, 0.55f, 0.50f, 1};
 
 bool inside(const D2D1_RECT_F& r, float x, float y) { return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; }
 
 D2D1_RECT_F rowRect(float y) { return {kLabelLeft - 20, y - kRowH / 2, kValueRight + 20, y + kRowH / 2}; }
 D2D1_RECT_F toggleRect(float y) { return {kTrackLeft, y - kToggleH / 2, kTrackLeft + kToggleW, y + kToggleH / 2}; }
+D2D1_RECT_F choiceRect(float y, int i, int count) {
+    const float w = (kValueRight - kTrackLeft - kChoiceGap * (count - 1)) / count;
+    const float left = kTrackLeft + i * (w + kChoiceGap);
+    return {left, y - kChoiceH / 2, left + w, y + kChoiceH / 2};
+}
+D2D1_RECT_F profileRow(int i, float scroll) {
+    const float top = kPlTop + i * kPlPitch - scroll;
+    return {kLabelLeft, top, kValueRight, top + kPlRowH};
+}
+D2D1_RECT_F trashRect(const D2D1_RECT_F& row) { return {row.right - 92, row.top + 6, row.right - 12, row.bottom - 6}; }
+bool deletable(const SettingsPanel::State& s, int i) {
+    return i >= 0 && i < static_cast<int>(s.profileDeletable.size()) && s.profileDeletable[i];
+}
+D2D1_RECT_F chipRect(int i) {
+    const float left = kLabelLeft + (i % 3) * kChipPitchX, top = kChipTop + (i / 3) * kChipPitchY;
+    return {left, top, left + kChipW, top + kChipH};
+}
+
 // The Updates tab's buttons, left to right, for the current state.
 std::vector<std::pair<SettingsControl, D2D1_RECT_F>> updateButtons(const SettingsPanel::State& s) {
     std::vector<SettingsControl> controls;
@@ -74,6 +141,9 @@ std::vector<std::pair<SettingsControl, D2D1_RECT_F>> updateButtons(const Setting
     return out;
 }
 
+// Quality tab: which profile buttons show.
+bool showSaveRevert(const SettingsPanel::State& s) { return s.profilesAvailable && s.profileModified; }
+
 D2D1_RECT_F itemRect(int column, int i) {
     const float top = kListTop + 70 + i * kItemH;
     return {kListLeft[column], top, kListLeft[column] + kListW, top + kItemH - 8};
@@ -88,16 +158,24 @@ bool SettingsPanel::initialize(pvrSessionHandle session, ID3D11Device* device, I
     m_buttonFormat = m_surface.makeTextFormat(38, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
     m_noteFormat = m_surface.makeTextFormat(28, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
     m_iconFormat = m_surface.makeIconFormat(40);
+    m_closeIconFormat = m_surface.makeIconFormat(34);
     m_listFormat = m_surface.makeTextFormat(32, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     m_titleFormat = m_surface.makeTextFormat(34, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     m_headFormat = m_surface.makeTextFormat(40, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     m_paraFormat = m_surface.makeTextFormat(30, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
     m_paraFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
     m_paraFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    m_choiceFormat = m_surface.makeTextFormat(30, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
+    m_fieldFormat = m_surface.makeTextFormat(44, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     winrt::com_ptr<IDWriteInlineObject> ellipsis;
     m_surface.dwrite()->CreateEllipsisTrimmingSign(m_listFormat.get(), ellipsis.put());
     const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
     m_listFormat->SetTrimming(&trimming, ellipsis.get());
+    m_listFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    winrt::com_ptr<IDWriteInlineObject> ellipsis2;
+    m_surface.dwrite()->CreateEllipsisTrimmingSign(m_headFormat.get(), ellipsis2.put());
+    m_headFormat->SetTrimming(&trimming, ellipsis2.get());
+    m_headFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     return true;
 }
 
@@ -107,17 +185,37 @@ float SettingsPanel::sliderValueAt(float u) const {
     return std::clamp((u * kWidth - kTrackLeft) / (kTrackRight - kTrackLeft), 0.0f, 1.0f);
 }
 
+float SettingsPanel::maxProfileScroll(size_t count) {
+    return std::max(0.0f, count * kPlPitch - kPlBottom + kPlTop);
+}
+
+bool SettingsPanel::isSlider(SettingsControl c) {
+    return c == SettingsControl::SizeSlider || c == SettingsControl::DistanceSlider || c == SettingsControl::Brightness ||
+           c == SettingsControl::HeadsetVolume || c == SettingsControl::LocalDimming || c == SettingsControl::RenderRate ||
+           c == SettingsControl::GameRenderRate;
+}
+
 SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
     const float x = u * kWidth, y = v * kHeight;
-    if (inside(kTabDisplay, x, y)) return {SettingsControl::TabDisplay};
-    if (inside(kTabHeadset, x, y)) return {SettingsControl::TabHeadset};
-    if (inside(kTabAudio, x, y)) return {SettingsControl::TabAudio};
-    if (inside(kTabUpdates, x, y)) return {SettingsControl::TabUpdates};
-    if (inside(kTabTips, x, y)) return {SettingsControl::TabTips};
+    if (s.tab == SettingsTab::Game) {
+        if (inside(kGameBack, x, y)) return {SettingsControl::GameBack};
+    } else {
+        for (int i = 0; i < static_cast<int>(std::size(kTabControls)); ++i) {
+            if (inside(tabRect(i), x, y)) return {kTabControls[i]};
+        }
+    }
     if (inside(kCloseRect, x, y)) return {SettingsControl::Close};
     auto slider = [&](float row) {
         const D2D1_RECT_F r{kTrackLeft - 40, row - kRowH / 2, kTrackRight + 40, row + kRowH / 2};
         return inside(r, x, y);
+    };
+    auto choice = [&](float row, const Choice& c, SettingsControl control) -> SettingsHit {
+        if (!c.enabled) return {};
+        const int n = static_cast<int>(c.labels.size());
+        for (int i = 0; i < n; ++i) {
+            if (inside(choiceRect(row, i, n), x, y)) return {control, i};
+        }
+        return {};
     };
     switch (s.tab) {
         case SettingsTab::Display:
@@ -134,11 +232,59 @@ SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
                 if (inside(kMuteRect, x, y)) return {SettingsControl::HeadsetMute};
                 if (slider(kHsVolume)) return {SettingsControl::HeadsetVolume};
             }
-            if (!s.headsetValid) break;
+            if (!s.pimaxValid) break;
             if (slider(kHsBrightness)) return {SettingsControl::Brightness};
-            if (slider(kHsQuality)) return {SettingsControl::Quality};
-            if (inside(rowRect(kHsSmoothing), x, y)) return {SettingsControl::SmartSmoothing};
-            if (inside(rowRect(kHsFoveated), x, y)) return {SettingsControl::Foveated};
+            if (s.dimmingSupported && !s.dimmingLocked && slider(kHsDimming)) return {SettingsControl::LocalDimming};
+            break;
+        case SettingsTab::Quality:
+            if (!s.pimaxValid) break;
+            if (s.qualityView == QualityView::Profiles) {
+                if (s.confirmProfile >= 0 || s.deleteProfile >= 0) {
+                    if (inside(kConfirmRect, x, y)) return {SettingsControl::ProfileConfirm};
+                    if (inside(kConfirmCancel, x, y)) return {SettingsControl::ProfileCancel};
+                } else {
+                    if (inside(kListBack, x, y)) return {SettingsControl::ProfileBack};
+                    if (!s.profileBusy && inside(kListNew, x, y)) return {SettingsControl::ProfileNew};
+                }
+                if (y < kPlTop || y > kPlBottom || s.profileBusy) break;
+                for (int i = 0; i < static_cast<int>(s.profileTitles.size()); ++i) {
+                    const D2D1_RECT_F row = profileRow(i, s.profileScroll);
+                    if (deletable(s, i) && inside(trashRect(row), x, y)) return {SettingsControl::ProfileDelete, i};
+                    if (inside(row, x, y)) return {SettingsControl::ProfileItem, i};
+                }
+                break;
+            }
+            if (s.qualityView == QualityView::NewProfile) {
+                for (int i = 0; i < std::min<int>(kMaxChips, static_cast<int>(s.nameChips.size())); ++i) {
+                    if (inside(chipRect(i), x, y)) return {SettingsControl::NameChip, i};
+                }
+                if (!s.profileBusy && inside(kCreateRect, x, y)) return {SettingsControl::NameCreate};
+                if (inside(kCancelRect, x, y)) return {SettingsControl::NameCancel};
+                break;
+            }
+            if (s.profilesAvailable && !s.profileBusy) {
+                if (inside(kProfileButton, x, y)) return {SettingsControl::ProfileOpen};
+                if (showSaveRevert(s) && inside(kSaveRect, x, y)) return {SettingsControl::ProfileSave};
+                if (showSaveRevert(s) && inside(kRevertRect, x, y)) return {SettingsControl::ProfileRevert};
+                if (inside(kNewRect, x, y)) return {SettingsControl::ProfileNew};
+            }
+            if (slider(kQRender)) return {SettingsControl::RenderRate};
+            if (auto h = choice(kQQuad, s.quad, SettingsControl::QuadViews); h.control != SettingsControl::None) return h;
+            if (auto h = choice(kQCenter, s.center, SettingsControl::CenterRendering); h.control != SettingsControl::None) return h;
+            if (s.aswAvailable && inside(rowRect(kQSmoothing), x, y)) return {SettingsControl::SmartSmoothing};
+            break;
+        case SettingsTab::Game:
+            if (!s.pimaxValid || !s.gameLoaded) break;
+            if (auto h = choice(kGRender, s.gameRender, SettingsControl::GameRender); h.control != SettingsControl::None) return h;
+            if (s.gameCustomRate && slider(kGRate)) return {SettingsControl::GameRenderRate};
+            if (auto h = choice(kGQuad, s.gameQuad, SettingsControl::GameQuadViews); h.control != SettingsControl::None) return h;
+            if (auto h = choice(kGCenter, s.gameCenter, SettingsControl::GameCenterRendering); h.control != SettingsControl::None) {
+                return h;
+            }
+            if (s.gameAswAvailable && inside(rowRect(kGSmooth), x, y)) return {SettingsControl::GameSmoothing};
+            if (inside(rowRect(kGHalf), x, y)) return {SettingsControl::GameHalfRate};
+            if (inside(kResetRect, x, y)) return {SettingsControl::GameReset};
+            if (inside(kPlayRect, x, y)) return {SettingsControl::GamePlay};
             break;
         case SettingsTab::Audio:
             for (int i = 0; i < std::min<int>(kMaxItems, static_cast<int>(s.outputs.size())); ++i) {
@@ -162,15 +308,10 @@ SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
     return {};
 }
 
-void SettingsPanel::drawTab(SettingsControl control, const wchar_t* label, bool active, const State& s) {
+void SettingsPanel::drawTab(const D2D1_RECT_F& r, SettingsControl control, const wchar_t* label, bool active,
+                            const State& s) {
     auto* d2d = m_surface.d2d();
     auto* brush = m_surface.brush();
-    const D2D1_RECT_F r = control == SettingsControl::TabDisplay   ? kTabDisplay
-                          : control == SettingsControl::TabHeadset ? kTabHeadset
-                          : control == SettingsControl::TabAudio   ? kTabAudio
-                          : control == SettingsControl::TabUpdates ? kTabUpdates
-                          : control == SettingsControl::TabTips    ? kTabTips
-                                                                   : kCloseRect;
     const bool hover = s.hover.control == control;
     if (active || hover) {
         brush->SetColor(active ? D2D1_COLOR_F{kAccent.r, kAccent.g, kAccent.b, 0.28f} : D2D1_COLOR_F{1, 1, 1, 0.10f});
@@ -181,42 +322,42 @@ void SettingsPanel::drawTab(SettingsControl control, const wchar_t* label, bool 
 }
 
 void SettingsPanel::drawSlider(float y, SettingsControl control, const wchar_t* label, float value,
-                               const std::wstring& text, const State& s) {
+                               const std::wstring& text, const State& s, bool enabled) {
     auto* d2d = m_surface.d2d();
     auto* brush = m_surface.brush();
-    brush->SetColor(kText);
+    brush->SetColor(enabled ? kText : kTextDim);
     d2d->DrawText(label, static_cast<UINT32>(wcslen(label)), m_labelFormat.get(), {kLabelLeft, y - 40, kTrackLeft - 20, y + 40},
                   brush);
     const float knobX = kTrackLeft + std::clamp(value, 0.0f, 1.0f) * (kTrackRight - kTrackLeft);
     brush->SetColor({1, 1, 1, 0.16f});
     d2d->FillRoundedRectangle({{kTrackLeft, y - 6, kTrackRight, y + 6}, 6, 6}, brush);
-    brush->SetColor(kAccent);
+    brush->SetColor(enabled ? kAccent : kTextOff);
     d2d->FillRoundedRectangle({{kTrackLeft, y - 6, knobX, y + 6}, 6, 6}, brush);
-    const bool active = s.hover.control == control || s.pressed.control == control;
-    brush->SetColor(D2D1_COLOR_F{1, 1, 1, 1});
+    const bool active = enabled && (s.hover.control == control || s.pressed.control == control);
+    brush->SetColor(enabled ? D2D1_COLOR_F{1, 1, 1, 1} : D2D1_COLOR_F{0.6f, 0.62f, 0.66f, 1});
     d2d->FillEllipse({{knobX, y}, active ? 26.0f : 21.0f, active ? 26.0f : 21.0f}, brush);
-    brush->SetColor(kText);
+    brush->SetColor(enabled ? kText : kTextDim);
     d2d->DrawText(text.c_str(), static_cast<UINT32>(text.size()), m_valueFormat.get(),
                   {kTrackRight + 20, y - 40, kValueRight, y + 40}, brush);
 }
 
 void SettingsPanel::drawToggle(float y, SettingsControl control, const wchar_t* label, bool on, const State& s,
-                               const wchar_t* note) {
+                               const wchar_t* note, bool enabled) {
     auto* d2d = m_surface.d2d();
     auto* brush = m_surface.brush();
-    const bool hover = s.hover.control == control;
+    const bool hover = enabled && s.hover.control == control;
     if (hover) {
         brush->SetColor({1, 1, 1, 0.06f});
         d2d->FillRoundedRectangle({rowRect(y), 22, 22}, brush);
     }
-    brush->SetColor(kText);
+    brush->SetColor(enabled ? kText : kTextDim);
     d2d->DrawText(label, static_cast<UINT32>(wcslen(label)), m_labelFormat.get(),
                   {kLabelLeft, y - 40, kTrackLeft - 20, y + 40}, brush);
     // Switch: pill with a knob.
     const D2D1_RECT_F r = toggleRect(y);
-    brush->SetColor(on ? kAccent : D2D1_COLOR_F{1, 1, 1, 0.20f});
+    brush->SetColor(!enabled ? D2D1_COLOR_F{1, 1, 1, 0.08f} : on ? kAccent : D2D1_COLOR_F{1, 1, 1, 0.20f});
     d2d->FillRoundedRectangle({r, kToggleH / 2, kToggleH / 2}, brush);
-    brush->SetColor(D2D1_COLOR_F{1, 1, 1, 1});
+    brush->SetColor(enabled ? D2D1_COLOR_F{1, 1, 1, 1} : D2D1_COLOR_F{0.6f, 0.62f, 0.66f, 1});
     const float kx = on ? r.right - kToggleH / 2 : r.left + kToggleH / 2;
     d2d->FillEllipse({{kx, y}, kToggleH / 2 - 7, kToggleH / 2 - 7}, brush);
     if (note) {
@@ -227,17 +368,18 @@ void SettingsPanel::drawToggle(float y, SettingsControl control, const wchar_t* 
 }
 
 void SettingsPanel::drawButton(const D2D1_RECT_F& r, SettingsControl control, const wchar_t* icon,
-                               const wchar_t* label, bool on, const State& s, int index) {
+                               const wchar_t* label, bool on, const State& s, int index, bool enabled) {
     auto* d2d = m_surface.d2d();
     auto* brush = m_surface.brush();
-    const bool hover = s.hover.control == control && s.hover.index == index;
-    const bool pressed = s.pressed.control == control && s.pressed.index == index;
+    const bool hover = enabled && s.hover.control == control && s.hover.index == index;
+    const bool pressed = enabled && s.pressed.control == control && s.pressed.index == index;
     D2D1_COLOR_F fill{1, 1, 1, hover ? 0.16f : 0.08f};
     if (on) fill = {kAccent.r, kAccent.g, kAccent.b, hover ? 0.38f : 0.28f};
     if (pressed) fill = {kAccent.r, kAccent.g, kAccent.b, 0.55f};
+    if (!enabled) fill = {1, 1, 1, 0.04f};
     brush->SetColor(fill);
     d2d->FillRoundedRectangle({r, 22, 22}, brush);
-    brush->SetColor(kText);
+    brush->SetColor(enabled ? kText : kTextOff);
     if (icon) {
         // Icon left of the label, centered together.
         winrt::com_ptr<IDWriteTextLayout> layout;
@@ -254,6 +396,36 @@ void SettingsPanel::drawButton(const D2D1_RECT_F& r, SettingsControl control, co
     } else {
         d2d->DrawText(label, static_cast<UINT32>(wcslen(label)), m_buttonFormat.get(), r, brush);
     }
+}
+
+void SettingsPanel::drawChoice(float y, SettingsControl control, const wchar_t* label, const Choice& c, const State& s) {
+    auto* d2d = m_surface.d2d();
+    auto* brush = m_surface.brush();
+    brush->SetColor(c.enabled ? kText : kTextDim);
+    d2d->DrawText(label, static_cast<UINT32>(wcslen(label)), m_labelFormat.get(), {kLabelLeft, y - 40, kTrackLeft - 20, y + 40},
+                  brush);
+    const int n = static_cast<int>(c.labels.size());
+    for (int i = 0; i < n; ++i) {
+        const D2D1_RECT_F r = choiceRect(y, i, n);
+        const bool on = i == c.selected;
+        const bool hover = c.enabled && s.hover.control == control && s.hover.index == i;
+        const bool pressed = c.enabled && s.pressed.control == control && s.pressed.index == i;
+        D2D1_COLOR_F fill{1, 1, 1, hover ? 0.14f : 0.06f};
+        if (on) fill = {kAccent.r, kAccent.g, kAccent.b, c.enabled ? (hover ? 0.55f : 0.42f) : 0.18f};
+        if (pressed) fill = {kAccent.r, kAccent.g, kAccent.b, 0.65f};
+        brush->SetColor(fill);
+        d2d->FillRoundedRectangle({r, 18, 18}, brush);
+        brush->SetColor(!c.enabled ? kTextOff : on ? kText : kTextDim);
+        const auto& text = c.labels[i];
+        d2d->DrawText(text.c_str(), static_cast<UINT32>(text.size()), m_choiceFormat.get(), r, brush);
+    }
+}
+
+void SettingsPanel::drawNote(const D2D1_RECT_F& r, const std::wstring& text, const D2D1_COLOR_F& color) {
+    if (text.empty()) return;
+    auto* brush = m_surface.brush();
+    brush->SetColor(color);
+    m_surface.d2d()->DrawText(text.c_str(), static_cast<UINT32>(text.size()), m_paraFormat.get(), r, brush);
 }
 
 void SettingsPanel::drawDeviceList(float x, const wchar_t* title, const std::vector<std::wstring>& names,
@@ -279,7 +451,7 @@ void SettingsPanel::drawDeviceList(float x, const wchar_t* title, const std::vec
         }
         if (isDefault) {
             brush->SetColor(D2D1_COLOR_F{0.75f, 0.86f, 1.0f, 1});
-            d2d->DrawText(L"", 1, m_iconFormat.get(), {r.left + 8, r.top, r.left + 68, r.bottom}, brush);  // checkmark
+            d2d->DrawText(L"", 1, m_iconFormat.get(), {r.left + 8, r.top, r.left + 68, r.bottom}, brush);  // CheckMark
         }
         brush->SetColor(isDefault ? kText : kTextDim);
         d2d->DrawText(names[i].c_str(), static_cast<UINT32>(names[i].size()), m_listFormat.get(),
@@ -305,12 +477,24 @@ void SettingsPanel::draw(const State& s) {
     brush->SetColor(kBorder);
     d2d->DrawRoundedRectangle({{1.5f, 1.5f, kWidth - 1.5f, kHeight - 1.5f}, 39, 39}, brush, 3);
 
-    drawTab(SettingsControl::TabDisplay, L"Display", s.tab == SettingsTab::Display, s);
-    drawTab(SettingsControl::TabHeadset, L"Headset", s.tab == SettingsTab::Headset, s);
-    drawTab(SettingsControl::TabAudio, L"Audio", s.tab == SettingsTab::Audio, s);
-    drawTab(SettingsControl::TabUpdates, L"Updates", s.tab == SettingsTab::Updates, s);
-    drawTab(SettingsControl::TabTips, L"Tips", s.tab == SettingsTab::Tips, s);
-    drawTab(SettingsControl::Close, L"Close", false, s);
+    if (s.tab == SettingsTab::Game) {
+        drawButton(kGameBack, SettingsControl::GameBack, L"", L"Games", false, s);  // Back
+        brush->SetColor(kText);
+        d2d->DrawText(s.gameName.c_str(), static_cast<UINT32>(s.gameName.size()), m_headFormat.get(), kGameTitle, brush);
+    } else {
+        for (int i = 0; i < static_cast<int>(std::size(kTabControls)); ++i) {
+            drawTab(tabRect(i), kTabControls[i], kTabLabels[i], s.tab == kTabTabs[i], s);
+        }
+    }
+    {
+        // Close: an X in the corner.
+        const bool hover = s.hover.control == SettingsControl::Close;
+        const bool pressed = s.pressed.control == SettingsControl::Close;
+        brush->SetColor(pressed ? D2D1_COLOR_F{kAccent.r, kAccent.g, kAccent.b, 0.55f} : D2D1_COLOR_F{1, 1, 1, hover ? 0.16f : 0.08f});
+        d2d->FillRoundedRectangle({kCloseRect, 24, 24}, brush);
+        brush->SetColor(hover ? kText : kTextDim);
+        d2d->DrawText(L"\uE711", 1, m_closeIconFormat.get(), kCloseRect, brush);  // Cancel (X)
+    }
     brush->SetColor({1, 1, 1, 0.08f});
     d2d->FillRectangle({40, 128, kWidth - 40.0f, 131}, brush);
 
@@ -324,54 +508,30 @@ void SettingsPanel::draw(const State& s) {
             drawButton(kCurvedRect, SettingsControl::Curved, nullptr, L"Curved", s.curved, s);
             drawButton(kFlatRect, SettingsControl::Flat, nullptr, L"Flat", !s.curved, s);
             drawToggle(kRow[3], SettingsControl::Environment, L"Environment", s.environment, s, L"Clouds when no game runs");
-            drawButton(kRecenterRect, SettingsControl::Recenter, L"", L"Recenter", false, s);
-            drawButton(kRoomSetupRect, SettingsControl::RoomSetup, L"", L"Room setup", false, s);
+            drawButton(kRecenterRect, SettingsControl::Recenter, L"", L"Recenter", false, s);       // Location
+            drawButton(kRoomSetupRect, SettingsControl::RoomSetup, L"", L"Room setup", false, s);   // Home
             break;
         }
-        case SettingsTab::Headset: {
-            if (s.volumeValid) {
-                drawSlider(kHsVolume, SettingsControl::HeadsetVolume, L"Volume", s.muted ? 0.0f : s.volume,
-                           s.muted ? std::wstring(L"Muted") : s.volumeText, s);
-                // Speaker / muted speaker button between the label and the track.
-                const bool hover = s.hover.control == SettingsControl::HeadsetMute;
-                const bool pressed = s.pressed.control == SettingsControl::HeadsetMute;
-                D2D1_COLOR_F fill{1, 1, 1, hover ? 0.16f : 0.08f};
-                if (s.muted) fill = {kAccent.r, kAccent.g, kAccent.b, hover ? 0.38f : 0.28f};
-                if (pressed) fill = {kAccent.r, kAccent.g, kAccent.b, 0.55f};
-                brush->SetColor(fill);
-                d2d->FillRoundedRectangle({kMuteRect, 20, 20}, brush);
-                brush->SetColor(kText);
-                d2d->DrawText(s.muted ? L"\uE74F" : L"\uE767", 1, m_iconFormat.get(), kMuteRect, brush);  // Mute / Volume
-                brush->SetColor(kTextDim);
-                d2d->DrawText(s.volumeNote.c_str(), static_cast<UINT32>(s.volumeNote.size()), m_noteFormat.get(),
-                              {kTrackLeft, kHsVolume + 34, kValueRight, kHsVolume + 74}, brush);
+        case SettingsTab::Headset: drawHeadset(s); break;
+        case SettingsTab::Quality:
+            if (!s.pimaxValid) {
+                drawNote({kLabelLeft, 200, kValueRight, 320},
+                         s.pimaxLoaded ? L"Pimax service not available. Is Pimax EVO or Pimax Play running?" : L"Reading Pimax settings…",
+                         kTextDim);
+            } else if (s.qualityView == QualityView::Profiles) {
+                drawProfiles(s);
+            } else if (s.qualityView == QualityView::NewProfile) {
+                drawNewProfile(s);
+            } else {
+                drawQuality(s);
             }
-            if (!s.headsetValid) {
-                brush->SetColor(kTextDim);
-                const wchar_t* msg = L"Pimax service not available. Is Pimax Play running?";
-                d2d->DrawText(msg, static_cast<UINT32>(wcslen(msg)), m_labelFormat.get(),
-                              {kLabelLeft, kHsBrightness - 40, kWidth - 60.0f, kHsBrightness + 60}, brush);
-                break;
-            }
-            drawSlider(kHsBrightness, SettingsControl::Brightness, L"Brightness", s.brightness, s.brightnessText, s);
-            drawSlider(kHsQuality, SettingsControl::Quality, L"Render quality", s.quality, s.qualityText, s);
-            brush->SetColor(kTextDim);
-            const wchar_t* note = L"Render quality applies to games started afterwards.";
-            d2d->DrawText(note, static_cast<UINT32>(wcslen(note)), m_noteFormat.get(),
-                          {kTrackLeft, kHsQuality + 34, kValueRight, kHsQuality + 74}, brush);
-            drawToggle(kHsSmoothing, SettingsControl::SmartSmoothing, L"Smart Smoothing", s.smartSmoothing, s);
-            drawToggle(kHsFoveated, SettingsControl::Foveated, L"Foveated rendering", s.foveated, s);
-            brush->SetColor(kTextDim);
-            const wchar_t* scope = L"Brightness and below: Pimax Play's global defaults; per-game profiles can override them.";
-            d2d->DrawText(scope, static_cast<UINT32>(wcslen(scope)), m_noteFormat.get(), {kLabelLeft, 880, kValueRight, 930},
-                          brush);
             break;
-        }
+        case SettingsTab::Game: drawGame(s); break;
         case SettingsTab::Audio: {
             drawDeviceList(kListLeft[0], L"Output", s.outputs, s.defaultOutput, SettingsControl::AudioOutput, s);
             drawDeviceList(kListLeft[1], L"Input", s.inputs, s.defaultInput, SettingsControl::AudioInput, s);
             if (s.canRestore) {
-                drawButton(kRestoreRect, SettingsControl::AudioRestore, L"", L"Restore previous", false, s);
+                drawButton(kRestoreRect, SettingsControl::AudioRestore, L"", L"Restore previous", false, s);  // Undo
                 brush->SetColor(kTextDim);
                 d2d->DrawText(s.restoreText.c_str(), static_cast<UINT32>(s.restoreText.size()), m_noteFormat.get(),
                               {kRestoreRect.right + 30, kRestoreRect.top, kValueRight, kRestoreRect.bottom}, brush);
@@ -386,6 +546,277 @@ void SettingsPanel::draw(const State& s) {
         case SettingsTab::Updates: drawUpdates(s); break;
         case SettingsTab::Tips: drawTips(); break;
     }
+}
+
+void SettingsPanel::drawHeadset(const State& s) {
+    auto* d2d = m_surface.d2d();
+    auto* brush = m_surface.brush();
+    if (s.volumeValid) {
+        drawSlider(kHsVolume, SettingsControl::HeadsetVolume, L"Volume", s.muted ? 0.0f : s.volume,
+                   s.muted ? std::wstring(L"Muted") : s.volumeText, s);
+        // Speaker / muted speaker button between the label and the track.
+        const bool hover = s.hover.control == SettingsControl::HeadsetMute;
+        const bool pressed = s.pressed.control == SettingsControl::HeadsetMute;
+        D2D1_COLOR_F fill{1, 1, 1, hover ? 0.16f : 0.08f};
+        if (s.muted) fill = {kAccent.r, kAccent.g, kAccent.b, hover ? 0.38f : 0.28f};
+        if (pressed) fill = {kAccent.r, kAccent.g, kAccent.b, 0.55f};
+        brush->SetColor(fill);
+        d2d->FillRoundedRectangle({kMuteRect, 20, 20}, brush);
+        brush->SetColor(kText);
+        d2d->DrawText(s.muted ? L"" : L"", 1, m_iconFormat.get(), kMuteRect, brush);  // Mute / Volume
+        brush->SetColor(kTextDim);
+        d2d->DrawText(s.volumeNote.c_str(), static_cast<UINT32>(s.volumeNote.size()), m_noteFormat.get(),
+                      {kTrackLeft, kHsVolume + 34, kValueRight, kHsVolume + 74}, brush);
+    }
+    if (!s.pimaxValid) {
+        drawNote({kLabelLeft, kHsBrightness - 40, kValueRight, kHsBrightness + 80},
+                 s.pimaxLoaded ? L"Pimax service not available. Is Pimax EVO or Pimax Play running?" : L"Reading Pimax settings…",
+                 kTextDim);
+        return;
+    }
+    drawSlider(kHsBrightness, SettingsControl::Brightness, L"Brightness", s.brightness, s.brightnessText, s);
+    if (s.dimmingSupported) {
+        drawSlider(kHsDimming, SettingsControl::LocalDimming, L"Local dimming", s.dimming, s.dimmingText, s, !s.dimmingLocked);
+        if (!s.dimmingNote.empty()) {
+            brush->SetColor(s.dimmingLocked ? kWarn : kTextDim);
+            d2d->DrawText(s.dimmingNote.c_str(), static_cast<UINT32>(s.dimmingNote.size()), m_noteFormat.get(),
+                          {kTrackLeft, kHsDimming + 34, kValueRight, kHsDimming + 74}, brush);
+        }
+    }
+    drawNote(kHeadsetNoteRect, s.headsetNote, kTextDim);
+}
+
+void SettingsPanel::drawQuality(const State& s) {
+    auto* d2d = m_surface.d2d();
+    auto* brush = m_surface.brush();
+    brush->SetColor(kText);
+    d2d->DrawText(L"Profile", 7, m_labelFormat.get(), {kLabelLeft, kProfileRow - 40, kTrackLeft - 20, kProfileRow + 40}, brush);
+    if (!s.profilesAvailable) {
+        drawNote({kTrackLeft, kProfileRow - 30, kValueRight, kProfileRow + 90},
+                 L"Profiles need Pimax EVO. With Pimax Play these are Pimax's global settings; each game can still have "
+                 L"its own (the gear on its tile in Games).",
+                 kTextDim);
+    } else {
+        // Profile button: title and a chevron; opens the list.
+        const bool enabled = !s.profileBusy;
+        const bool hover = enabled && s.hover.control == SettingsControl::ProfileOpen;
+        const bool pressed = enabled && s.pressed.control == SettingsControl::ProfileOpen;
+        brush->SetColor(pressed ? D2D1_COLOR_F{kAccent.r, kAccent.g, kAccent.b, 0.55f}
+                                : D2D1_COLOR_F{kAccent.r, kAccent.g, kAccent.b, hover ? 0.36f : 0.22f});
+        d2d->FillRoundedRectangle({kProfileButton, 22, 22}, brush);
+        brush->SetColor(kText);
+        const D2D1_RECT_F r = kProfileButton;
+        d2d->DrawText(s.profileTitle.c_str(), static_cast<UINT32>(s.profileTitle.size()), m_listFormat.get(),
+                      {r.left + 28, r.top, r.right - 70, r.bottom}, brush);
+        d2d->DrawText(L"", 1, m_iconFormat.get(), {r.right - 70, r.top, r.right - 14, r.bottom}, brush);  // ChevronDown
+        if (showSaveRevert(s)) {
+            drawButton(kSaveRect, SettingsControl::ProfileSave, nullptr, s.profileIsDefault ? L"Save as" : L"Save", true, s, -1,
+                       enabled);
+            drawButton(kRevertRect, SettingsControl::ProfileRevert, nullptr, L"Revert", false, s, -1, enabled);
+        }
+        drawButton(kNewRect, SettingsControl::ProfileNew, L"", L"New", false, s, -1, enabled);  // Add
+
+        std::wstring status;
+        D2D1_COLOR_F color = kTextDim;
+        if (s.profileBusy) {
+            status = L"Working…";
+        } else if (!s.profileMessage.empty()) {
+            status = s.profileMessage;
+            color = s.profileMessageError ? kError : kHighlight;
+        } else if (s.profileModified) {
+            status = s.profileIsDefault ? L"Changed. Pimax EVO's Default profile can't be overwritten: Save as makes a new one."
+                                        : L"Changed since saved. Save keeps it in this profile; Revert goes back.";
+            color = kWarn;
+        } else {
+            status = L"Saved in the Pimax EVO profile";
+        }
+        brush->SetColor(color);
+        d2d->DrawText(status.c_str(), static_cast<UINT32>(status.size()), m_noteFormat.get(), kStatusRect, brush);
+    }
+
+    drawSlider(kQRender, SettingsControl::RenderRate, L"Render quality", s.renderRate, s.renderText, s);
+    drawChoice(kQQuad, SettingsControl::QuadViews, L"Quad Views", s.quad, s);
+    if (!s.quadNote.empty()) {
+        brush->SetColor(s.quad.enabled ? kTextDim : kWarn);
+        d2d->DrawText(s.quadNote.c_str(), static_cast<UINT32>(s.quadNote.size()), m_noteFormat.get(),
+                      {kTrackLeft, kQQuad + 42, kValueRight, kQQuad + 80}, brush);
+    }
+    drawChoice(kQCenter, SettingsControl::CenterRendering, L"Center rendering", s.center, s);
+    if (!s.centerNote.empty()) {
+        brush->SetColor(kTextDim);
+        d2d->DrawText(s.centerNote.c_str(), static_cast<UINT32>(s.centerNote.size()), m_noteFormat.get(),
+                      {kTrackLeft, kQCenter + 42, kValueRight, kQCenter + 80}, brush);
+    }
+    drawToggle(kQSmoothing, SettingsControl::SmartSmoothing, L"Smart Smoothing", s.smartSmoothing, s,
+               s.aswAvailable ? L"Fills in frames when the game can't keep up" : L"Not available", s.aswAvailable);
+    drawNote(kQualityNoteRect, s.qualityNote, kTextDim);
+}
+
+void SettingsPanel::drawProfiles(const State& s) {
+    auto* d2d = m_surface.d2d();
+    auto* brush = m_surface.brush();
+    if (s.deleteProfile >= 0 && s.deleteProfile < static_cast<int>(s.profileTitles.size())) {
+        const std::wstring text = L"Delete " + s.profileTitles[s.deleteProfile] + L"? This can't be undone.";
+        drawNote(kConfirmText, text, kWarn);
+        drawButton(kConfirmRect, SettingsControl::ProfileConfirm, L"\uE74D", L"Delete", true, s);  // Delete
+        drawButton(kConfirmCancel, SettingsControl::ProfileCancel, nullptr, L"Cancel", false, s);
+    } else if (s.confirmProfile >= 0 && s.confirmProfile < static_cast<int>(s.profileTitles.size())) {
+        const std::wstring text = L"Switch to " + s.profileTitles[s.confirmProfile] + L"? The unsaved changes in " +
+                                  s.profileTitle + L" are lost.";
+        drawNote(kConfirmText, text, kWarn);
+        drawButton(kConfirmRect, SettingsControl::ProfileConfirm, nullptr, L"Switch", true, s);
+        drawButton(kConfirmCancel, SettingsControl::ProfileCancel, nullptr, L"Cancel", false, s);
+    } else {
+        drawButton(kListBack, SettingsControl::ProfileBack, L"", L"Back", false, s);  // Back
+        brush->SetColor(kText);
+        d2d->DrawText(L"Pimax EVO profiles", 18, m_headFormat.get(), kListTitle, brush);
+        drawButton(kListNew, SettingsControl::ProfileNew, L"", L"New profile", false, s, -1, !s.profileBusy);  // Add
+    }
+
+    d2d->PushAxisAlignedClip({0, kPlTop - 4, static_cast<float>(kWidth), kPlBottom}, D2D1_ANTIALIAS_MODE_ALIASED);
+    for (int i = 0; i < static_cast<int>(s.profileTitles.size()); ++i) {
+        const D2D1_RECT_F r = profileRow(i, s.profileScroll);
+        if (r.bottom < kPlTop || r.top > kPlBottom) continue;
+        const bool current = i == s.currentProfile;
+        const bool pending = i == s.confirmProfile || i == s.deleteProfile;
+        const bool hover = s.hover.control == SettingsControl::ProfileItem && s.hover.index == i;
+        const bool pressed = s.pressed.control == SettingsControl::ProfileItem && s.pressed.index == i;
+        D2D1_COLOR_F fill{1, 1, 1, hover ? 0.12f : 0.05f};
+        if (current) fill = {kAccent.r, kAccent.g, kAccent.b, hover ? 0.34f : 0.26f};
+        if (pressed || pending) fill = {kAccent.r, kAccent.g, kAccent.b, 0.5f};
+        brush->SetColor(fill);
+        d2d->FillRoundedRectangle({r, 18, 18}, brush);
+        if (current) {
+            brush->SetColor(D2D1_COLOR_F{0.75f, 0.86f, 1.0f, 1});
+            d2d->DrawText(L"", 1, m_iconFormat.get(), {r.left + 8, r.top, r.left + 68, r.bottom}, brush);  // CheckMark
+        }
+        brush->SetColor(current ? kText : kTextDim);
+        const auto& title = s.profileTitles[i];
+        d2d->DrawText(title.c_str(), static_cast<UINT32>(title.size()), m_listFormat.get(),
+                      {r.left + 76, r.top, r.right - 260, r.bottom}, brush);
+        if (current) {
+            const wchar_t* tag = s.profileModified ? L"Active, changed" : L"Active";
+            brush->SetColor(s.profileModified ? kWarn : kTextDim);
+            d2d->DrawText(tag, static_cast<UINT32>(wcslen(tag)), m_noteFormat.get(), {r.right - 250, r.top + 20, r.right - 16, r.bottom},
+                          brush);
+        }
+        if (deletable(s, i)) {
+            const D2D1_RECT_F t = trashRect(r);
+            const bool th = s.hover.control == SettingsControl::ProfileDelete && s.hover.index == i;
+            const bool tp = s.pressed.control == SettingsControl::ProfileDelete && s.pressed.index == i;
+            if (th || tp) {
+                brush->SetColor(tp ? D2D1_COLOR_F{kError.r, kError.g, kError.b, 0.45f} : D2D1_COLOR_F{1, 1, 1, 0.12f});
+                d2d->FillRoundedRectangle({t, 14, 14}, brush);
+            }
+            brush->SetColor(th || tp ? kError : kTextDim);
+            d2d->DrawText(L"\uE74D", 1, m_iconFormat.get(), t, brush);  // Delete
+        }
+    }
+    d2d->PopAxisAlignedClip();
+
+    const float maxS = maxProfileScroll(s.profileTitles.size());
+    if (maxS > 0) {
+        const float trackTop = kPlTop + 6, trackBottom = kPlBottom - 6;
+        const float viewFraction = (kPlBottom - kPlTop) / (kPlBottom - kPlTop + maxS);
+        const float thumb = std::max(60.0f, (trackBottom - trackTop) * viewFraction);
+        const float y = trackTop + (trackBottom - trackTop - thumb) * (s.profileScroll / maxS);
+        brush->SetColor(D2D1_COLOR_F{1, 1, 1, 0.25f});
+        d2d->FillRoundedRectangle({{kWidth - 30.0f, y, kWidth - 20.0f, y + thumb}, 5, 5}, brush);
+    }
+}
+
+void SettingsPanel::drawNewProfile(const State& s) {
+    auto* d2d = m_surface.d2d();
+    auto* brush = m_surface.brush();
+    brush->SetColor(kText);
+    d2d->DrawText(L"New profile", 11, m_headFormat.get(), kNewTitle, brush);
+
+    // Text field with a caret.
+    brush->SetColor({1, 1, 1, 0.07f});
+    d2d->FillRoundedRectangle({kFieldRect, 20, 20}, brush);
+    brush->SetColor(s.newNameError ? kError : kAccent);
+    d2d->DrawRoundedRectangle({kFieldRect, 20, 20}, brush, 3);
+    const D2D1_RECT_F text{kFieldRect.left + 30, kFieldRect.top, kFieldRect.right - 30, kFieldRect.bottom};
+    float caretX = text.left;
+    if (s.newName.empty()) {
+        brush->SetColor(kTextOff);
+        d2d->DrawText(L"Profile name", 12, m_fieldFormat.get(), text, brush);
+    } else {
+        winrt::com_ptr<IDWriteTextLayout> layout;
+        m_surface.dwrite()->CreateTextLayout(s.newName.c_str(), static_cast<UINT32>(s.newName.size()), m_fieldFormat.get(),
+                                             10000, text.bottom - text.top, layout.put());
+        layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        DWRITE_TEXT_METRICS m{};
+        layout->GetMetrics(&m);
+        // Long names scroll left so the end stays visible.
+        const float width = m.widthIncludingTrailingWhitespace;
+        const float shift = std::max(0.0f, width - (text.right - text.left - 10));
+        d2d->PushAxisAlignedClip(text, D2D1_ANTIALIAS_MODE_ALIASED);
+        brush->SetColor(kText);
+        d2d->DrawTextLayout({text.left - shift, text.top}, layout.get(), brush);
+        d2d->PopAxisAlignedClip();
+        caretX = text.left - shift + width;
+    }
+    if (s.caret) {
+        brush->SetColor(kHighlight);
+        d2d->FillRectangle({caretX + 2, kFieldRect.top + 24, caretX + 5, kFieldRect.bottom - 24}, brush);
+    }
+    brush->SetColor(s.newNameError ? kError : kTextDim);
+    d2d->DrawText(s.newNameNote.c_str(), static_cast<UINT32>(s.newNameNote.size()), m_noteFormat.get(), kFieldNote, brush);
+
+    const int chips = std::min<int>(kMaxChips, static_cast<int>(s.nameChips.size()));
+    if (chips > 0) {
+        brush->SetColor(kTextDim);
+        const wchar_t* label = L"Or name it after a game:";
+        d2d->DrawText(label, static_cast<UINT32>(wcslen(label)), m_noteFormat.get(), kChipsLabel, brush);
+        for (int i = 0; i < chips; ++i) {
+            const D2D1_RECT_F r = chipRect(i);
+            const bool hover = s.hover.control == SettingsControl::NameChip && s.hover.index == i;
+            const bool pressed = s.pressed.control == SettingsControl::NameChip && s.pressed.index == i;
+            brush->SetColor(pressed ? D2D1_COLOR_F{kAccent.r, kAccent.g, kAccent.b, 0.55f} : D2D1_COLOR_F{1, 1, 1, hover ? 0.16f : 0.07f});
+            d2d->FillRoundedRectangle({r, 18, 18}, brush);
+            brush->SetColor(hover ? kText : kTextDim);
+            d2d->DrawText(s.nameChips[i].c_str(), static_cast<UINT32>(s.nameChips[i].size()), m_listFormat.get(),
+                          {r.left + 24, r.top, r.right - 20, r.bottom}, brush);
+        }
+    }
+
+    drawButton(kCreateRect, SettingsControl::NameCreate, L"", L"Create", true, s, -1, !s.profileBusy);  // CheckMark
+    drawButton(kCancelRect, SettingsControl::NameCancel, nullptr, L"Cancel", false, s);
+    drawNote(kCreateNote, L"Starts from the current settings and becomes the active profile in Pimax EVO.", kTextDim);
+}
+
+void SettingsPanel::drawGame(const State& s) {
+    if (!s.pimaxValid || !s.gameLoaded) {
+        drawNote({kLabelLeft, 200, kValueRight, 320},
+                 s.pimaxLoaded && !s.pimaxValid ? L"Pimax service not available. Is Pimax EVO or Pimax Play running?"
+                                                : L"Reading the game's settings…",
+                 kTextDim);
+        return;
+    }
+    auto* d2d = m_surface.d2d();
+    auto* brush = m_surface.brush();
+    drawChoice(kGRender, SettingsControl::GameRender, L"Render quality", s.gameRender, s);
+    if (s.gameCustomRate) {
+        drawSlider(kGRate, SettingsControl::GameRenderRate, L"Render scale", s.gameRenderRate, s.gameRenderText, s);
+    } else {
+        brush->SetColor(kTextDim);
+        d2d->DrawText(s.gameRenderText.c_str(), static_cast<UINT32>(s.gameRenderText.size()), m_noteFormat.get(),
+                      {kTrackLeft, kGRender + 42, kValueRight, kGRender + 80}, brush);
+    }
+    drawChoice(kGQuad, SettingsControl::GameQuadViews, L"Quad Views", s.gameQuad, s);
+    drawChoice(kGCenter, SettingsControl::GameCenterRendering, L"Center rendering", s.gameCenter, s);
+    brush->SetColor(kTextDim);
+    const wchar_t* exclusive = L"For a game, Quad Views and Center rendering exclude each other, as in Pimax EVO.";
+    d2d->DrawText(exclusive, static_cast<UINT32>(wcslen(exclusive)), m_noteFormat.get(), {kTrackLeft, kGCenter + 42, kValueRight, kGCenter + 80},
+                  brush);
+    drawToggle(kGSmooth, SettingsControl::GameSmoothing, L"Smart Smoothing", s.gameSmoothing, s,
+               s.gameAswAvailable ? nullptr : L"Not available", s.gameAswAvailable);
+    drawToggle(kGHalf, SettingsControl::GameHalfRate, L"Half frame rate", s.gameHalfRate, s,
+               L"The game renders at half the headset's refresh rate");
+    drawButton(kResetRect, SettingsControl::GameReset, L"", L"Reset", false, s);  // Refresh
+    drawButton(kPlayRect, SettingsControl::GamePlay, L"", L"Play", true, s);      // Play
+    drawNote(kGameNote, s.gameNote, kTextDim);
 }
 
 void SettingsPanel::drawUpdates(const State& s) {
@@ -431,14 +862,7 @@ void SettingsPanel::drawUpdates(const State& s) {
                                : s.updateAvailable                          ? L"Check again"
                                                                             : L"Check now";
         const bool primary = control == SettingsControl::UpdateInstall || control == SettingsControl::UpdateOpenPage;
-        if (s.updateBusy) {
-            brush->SetColor({1, 1, 1, 0.04f});
-            d2d->FillRoundedRectangle({r, 22, 22}, brush);
-            brush->SetColor({kTextDim.r, kTextDim.g, kTextDim.b, 0.5f});
-            d2d->DrawText(label, static_cast<UINT32>(wcslen(label)), m_buttonFormat.get(), r, brush);
-        } else {
-            drawButton(r, control, nullptr, label, primary, s);
-        }
+        drawButton(r, control, nullptr, label, primary, s, -1, !s.updateBusy);
     }
     drawToggle(kUpdateAutoRow, SettingsControl::UpdateAuto, L"Check automatically", s.updateAuto, s,
                L"Looks for new releases on GitHub");
@@ -468,14 +892,17 @@ void SettingsPanel::drawTips() {
           L"While an administrator window is in front, Windows keeps the cursor and keys from the overlay. "
           L"Click another window with the mouse."}},
         {L"Home button", {L"Press: show / hide the overlay. Hold: recenter the screens in front of you."}},
+        {L"Pimax settings",
+         {L"Quality holds the Pimax EVO profile: switch, save, revert or make a new one right here.",
+          L"The gear on a game in Games sets that game's own render quality, Quad Views and more."}},
     };
     auto column = [&](const Section* sections, size_t count, float x0, float x1) {
-        float y = 160;
+        float y = 150;
         for (size_t i = 0; i < count; ++i) {
             brush->SetColor(kHighlight);
             const auto* title = sections[i].title;
             d2d->DrawText(title, static_cast<UINT32>(wcslen(title)), m_headFormat.get(), {x0, y, x1, y + 56}, brush);
-            y += 66;
+            y += 62;
             for (const wchar_t* line : sections[i].lines) {
                 winrt::com_ptr<IDWriteTextLayout> layout;
                 m_surface.dwrite()->CreateTextLayout(line, static_cast<UINT32>(wcslen(line)), m_paraFormat.get(),
@@ -486,9 +913,9 @@ void SettingsPanel::drawTips() {
                 d2d->FillEllipse({{x0 + 9, y + 21}, 6, 6}, brush);
                 brush->SetColor(kText);
                 d2d->DrawTextLayout({x0 + 34, y}, layout.get(), brush);
-                y += m.height + 22;
+                y += m.height + 16;
             }
-            y += 26;
+            y += 22;
         }
     };
     column(left, std::size(left), 60, 760);

@@ -7,6 +7,7 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -23,6 +24,8 @@
 #include "models.h"
 #include "audio.h"
 #include "panel.h"
+#include "pimaxconfig.h"
+#include "quality.h"
 #include "settingspanel.h"
 #include "shaders.h"
 #include "texutil.h"
@@ -309,16 +312,51 @@ int runPanelPreview(const std::wstring& outDir) {
     ss.distance = 0.26f;
     ss.distanceText = L"1.4 m";
     ss.hover = {SettingsControl::Recenter};
-    ss.headsetValid = true;
+    ss.pimaxValid = ss.pimaxLoaded = true;
     ss.volumeValid = true;
     ss.volume = 0.42f;
     ss.volumeText = L"42%";
     ss.volumeNote = L"Pimax (NVIDIA High Definition Audio)";
     ss.brightness = 0.75f;
     ss.brightnessText = L"75";
-    ss.quality = 0.35f;
-    ss.qualityText = L"85%";
-    ss.foveated = true;
+    ss.dimmingSupported = true;
+    ss.dimming = 0.7f;
+    ss.dimmingText = L"70%";
+    ss.dimmingNote = L"Local dimming trial: 12 days left.";
+    ss.headsetNote = L"Brightness and local dimming are part of the Pimax EVO profile (Le Mans Ultimate, Quality tab).";
+    auto choice = [](const std::vector<pimax::Option>& options, int value, bool enabled) {
+        SettingsPanel::Choice c;
+        for (size_t i = 0; i < options.size(); ++i) {
+            c.labels.push_back(options[i].label);
+            if (options[i].value == value) c.selected = static_cast<int>(i);
+        }
+        c.enabled = enabled;
+        return c;
+    };
+    ss.profilesAvailable = true;
+    ss.profileTitle = L"Le Mans Ultimate";
+    ss.profileTitles = {L"Default", L"Le Mans Ultimate", L"iRacing", L"Assetto Corsa Competizione", L"MSFS 2024",
+                        L"DCS World", L"Beat Saber", L"Half-Life: Alyx", L"Automobilista 2", L"F1 25"};
+    ss.currentProfile = 1;
+    ss.renderRate = (0.85f - 0.5f) / 1.5f;
+    ss.renderText = L"85%";
+    ss.quad = choice(pimax::quadViewsOptions(), -1, true);
+    ss.quadNote = L"Only for OpenXR games that support Quad Views.";
+    ss.center = choice(pimax::centerRenderingOptions(), 0, true);
+    ss.centerNote = L"Renders the edges of the view at a lower resolution.";
+    ss.qualityNote = L"Games pick up changes when they start. A game can also have its own settings: the gear on its tile in Games.";
+    ss.nameChips = {L"Le Mans Ultimate", L"iRacing", L"Assetto Corsa Competizione", L"Microsoft Flight Simulator 2024",
+                    L"DCS World", L"Beat Saber"};
+    ss.gameName = L"Assetto Corsa Competizione";
+    ss.gameLoaded = true;
+    ss.gameRender = choice(pimax::renderPresetOptions(), 3, true);
+    ss.gameCustomRate = true;
+    ss.gameRenderRate = (1.2f - 0.5f) / 1.5f;
+    ss.gameRenderText = L"120%";
+    ss.gameQuad = choice(pimax::quadViewsOptions(), 1, true);
+    ss.gameCenter = choice(pimax::centerRenderingOptions(), -1, true);
+    ss.gameSmoothing = true;
+    ss.gameNote = L"Pimax applies these when it starts the game: from Pimax EVO, Pimax Play or Games here.";
     AudioDevices audio;
     audio.refresh();
     for (const auto& d : audio.outputs()) {
@@ -340,13 +378,46 @@ int runPanelPreview(const std::wstring& outDir) {
     ss.updateNotes = {L"What's Changed", L"• Virtual keyboard with latching keys", L"• Updates from GitHub"};
     const std::pair<const wchar_t*, SettingsTab> tabs[] = {
         {L"settings_display", SettingsTab::Display}, {L"settings_headset", SettingsTab::Headset},
-        {L"settings_audio", SettingsTab::Audio},     {L"settings_updates", SettingsTab::Updates},
-        {L"settings_tips", SettingsTab::Tips}};
+        {L"settings_quality", SettingsTab::Quality}, {L"settings_audio", SettingsTab::Audio},
+        {L"settings_updates", SettingsTab::Updates}, {L"settings_tips", SettingsTab::Tips},
+        {L"settings_game", SettingsTab::Game}};
     for (const auto& [name, tab] : tabs) {
         ss.tab = tab;
         ID3D11Texture2D* tex = settings.drawPreview(ss);
         saveTextureBmp(device.get(), ctx.get(), tex, {SettingsPanel::kWidth, SettingsPanel::kHeight}, outDir + L"\\" + name + L".bmp");
     }
+    // Quality tab: changed profile, the profile list asking to confirm a switch, a new profile's name.
+    auto saveSettings = [&](const wchar_t* name) {
+        saveTextureBmp(device.get(), ctx.get(), settings.drawPreview(ss), {SettingsPanel::kWidth, SettingsPanel::kHeight},
+                       outDir + L"\\" + name + L".bmp");
+    };
+    ss.tab = SettingsTab::Quality;
+    ss.profileModified = true;
+    ss.quad = choice(pimax::quadViewsOptions(), 1, true);
+    ss.hover = {SettingsControl::QuadViews, 3};
+    saveSettings(L"settings_quality_modified");
+    ss.qualityView = QualityView::Profiles;
+    ss.confirmProfile = 2;
+    ss.profileDeletable.assign(ss.profileTitles.size(), true);
+    ss.profileDeletable[0] = ss.profileDeletable[1] = false;
+    ss.hover = {SettingsControl::ProfileItem, 4};
+    saveSettings(L"settings_profiles");
+    ss.confirmProfile = -1;
+    ss.deleteProfile = 3;
+    ss.hover = {SettingsControl::ProfileDelete, 3};
+    saveSettings(L"settings_profiles_delete");
+    ss.deleteProfile = -1;
+    ss.qualityView = QualityView::NewProfile;
+    ss.newName = L"Assetto Corsa";
+    ss.newNameNote = L"Type the name on the virtual keyboard. Enter creates the profile, Esc cancels.";
+    ss.hover = {SettingsControl::NameChip, 2};
+    saveSettings(L"settings_new_profile");
+    ss.profilesAvailable = false;
+    ss.profileModified = false;
+    ss.qualityView = QualityView::Main;
+    ss.hover = {};
+    saveSettings(L"settings_quality_play");
+
     // Updates tab while downloading, and for a developer build.
     ss.tab = SettingsTab::Updates;
     ss.updateLine = L"Downloading 0.3.0… 42%";
@@ -410,18 +481,111 @@ int runPanelPreview(const std::wstring& outDir) {
     return 0;
 }
 
+int runQualityTest(const std::wstring& outFile) {
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, outFile.c_str(), L"w, ccs=UTF-8") != 0 || !f) return 2;
+    GameLibrary library;
+    QualitySettings quality(library);
+    // Jobs run in order on the library's thread: wait for everything queued so far.
+    auto settle = [&] {
+        HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        library.post([done](PiService*) { SetEvent(done); });
+        WaitForSingleObject(done, 30000);
+        CloseHandle(done);
+    };
+    int failures = 0;
+    auto check = [&](bool ok, const wchar_t* what) {
+        fwprintf(f, L"%ls %ls\n", ok ? L"ok  " : L"FAIL", what);
+        if (!ok) ++failures;
+    };
+    auto dump = [&](const wchar_t* when) {
+        const QualityState q = quality.state();
+        fwprintf(f, L"[%ls] profile=%hs (%ls) modified=%d rate=%.3f level=%d quad=%d center=%d asw=%d bright=%d dim=%.1f msg=%ls\n",
+                 when, q.currentId.c_str(), q.currentTitle().c_str(), q.modified, q.renderRate, q.renderLevel, q.quadLevel,
+                 q.centerLevel, q.smartSmoothing, q.brightness, q.dimming, q.message.c_str());
+        return q;
+    };
+    quality.refresh();
+    settle();
+    const QualityState start = dump(L"start");
+    if (!start.valid || !start.profilesAvailable) {
+        fwprintf(f, L"no Pimax EVO profiles; nothing tested\n");
+        fclose(f);
+        return 1;
+    }
+    if (start.modified) {
+        fwprintf(f, L"the active profile has unsaved changes; not testing\n");
+        fclose(f);
+        return 1;
+    }
+    const std::wstring testName = L"PVRBetterOverlay test";
+    quality.createProfile(testName);
+    settle();
+    QualityState q = dump(L"created");
+    const std::string testId = q.currentId;
+    check(q.currentTitle() == testName && testId != start.currentId, L"new profile is active");
+    check(!q.modified, L"new profile not modified");
+    check(std::fabs(q.renderRate - start.renderRate) < 0.001f && q.centerLevel == start.centerLevel, L"new profile keeps the settings");
+
+    const float changed = start.renderRate + 0.05f;
+    quality.setRenderRate(changed);
+    settle();
+    q = dump(L"changed");
+    check(q.modified && std::fabs(q.renderRate - changed) < 0.001f, L"change marks it modified");
+    quality.revertProfile();
+    settle();
+    q = dump(L"reverted");
+    check(!q.modified && std::fabs(q.renderRate - start.renderRate) < 0.001f, L"revert restores the saved value");
+
+    quality.setRenderRate(changed);
+    quality.setCenterRendering(-1);
+    quality.saveProfile();
+    settle();
+    q = dump(L"saved");
+    check(!q.modified && std::fabs(q.renderRate - changed) < 0.001f && q.centerLevel == -1, L"save keeps the new values");
+
+    quality.switchProfile(start.currentId);
+    settle();
+    q = dump(L"switched back");
+    check(q.currentId == start.currentId && !q.modified, L"original profile active again, not modified");
+    check(std::fabs(q.renderRate - start.renderRate) < 0.001f && q.centerLevel == start.centerLevel &&
+              q.quadLevel == start.quadLevel && q.smartSmoothing == start.smartSmoothing && q.brightness == start.brightness,
+          L"original settings applied");
+
+    quality.switchProfile(testId);
+    settle();
+    q = dump(L"test profile again");
+    check(std::fabs(q.renderRate - changed) < 0.001f && q.centerLevel == -1, L"switching applies the saved test profile");
+    quality.switchProfile(start.currentId);
+    quality.deleteProfile(testId);
+    settle();
+    q = dump(L"end");
+    const bool gone = std::none_of(q.profiles.begin(), q.profiles.end(), [&](const ProfileInfo& p) { return p.id == testId; });
+    check(gone, L"test profile deleted");
+    check(q.currentId == start.currentId && !q.modified && std::fabs(q.renderRate - start.renderRate) < 0.001f &&
+              q.centerLevel == start.centerLevel,
+          L"back where it started");
+    fwprintf(f, L"%d failure(s)\n", failures);
+    fclose(f);
+    return failures == 0 ? 0 : 1;
+}
+
 int runGamesList(const std::wstring& outFile) {
     GameLibrary library;
     library.refresh();
     for (int i = 0; i < 300 && library.loading(); ++i) Sleep(100);
     const auto games = library.games();
-    library.readHeadsetSettings();  // read-only, like the list
-    HeadsetSettings hs;
-    for (int i = 0; i < 50 && !(hs = library.headsetSettings()).valid; ++i) Sleep(100);
+    QualitySettings quality(library);  // reads only
+    quality.refresh();
+    QualityState q;
+    for (int i = 0; i < 50 && !(q = quality.state()).loaded; ++i) Sleep(100);
     FILE* f = nullptr;
     if (_wfopen_s(&f, outFile.c_str(), L"w, ccs=UTF-8") != 0 || !f) return 2;
-    fwprintf(f, L"headset settings valid=%d brightness=%d quality=%.2f smartSmoothing=%d foveated=%d\n", hs.valid,
-             hs.brightness, hs.renderQuality, hs.smartSmoothing, hs.foveated);
+    fwprintf(f, L"pimax valid=%d brightness=%d dimming=%.1f render=%d/%.2f quad=%d center=%d asw=%d\n", q.valid, q.brightness,
+             q.dimming, q.renderLevel, q.renderRate, q.quadLevel, q.centerLevel, q.smartSmoothing);
+    fwprintf(f, L"profiles=%d current=%hs (%ls) modified=%d\n", q.profilesAvailable, q.currentId.c_str(),
+             q.currentTitle().c_str(), q.modified);
+    for (const auto& p : q.profiles) fwprintf(f, L"  profile %hs | %ls\n", p.id.c_str(), p.title.c_str());
     fwprintf(f, L"%zu games\n", games.size());
     for (const auto& g : games) {
         fwprintf(f, L"%ls | %ls | %ls | %ls | %ls\n", g.id.c_str(), g.name.c_str(), g.source.c_str(), g.route.c_str(),
@@ -546,6 +710,87 @@ int runProbe() {
         pvr_destroySession(session);
     }
     pvr_shutdown(env);
+    return 0;
+}
+
+}  // namespace pd
+
+namespace pd {
+
+// --service-probe: read-only dump of Pimax service values the quality settings and profiles use.
+int runServiceProbe(const std::wstring& outFile) {
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, outFile.c_str(), L"w") != 0 || !f) return 1;
+    HMODULE dll = LoadLibraryExW(L"C:\\Program Files\\Pimax\\Runtime\\PiPlayService.dll", nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!dll) {
+        fprintf(f, "cannot load PiPlayService.dll (%lu)\n", GetLastError());
+        fclose(f);
+        return 1;
+    }
+    auto init = reinterpret_cast<int (*)()>(GetProcAddress(dll, "PiServiceInit"));
+    auto getInt = reinterpret_cast<int (*)(char*, int*)>(GetProcAddress(dll, "PiService_GetIntConfig"));
+    auto getFloat = reinterpret_cast<int (*)(char*, float*)>(GetProcAddress(dll, "PiService_GetFloatConfig"));
+    auto getAppInt = reinterpret_cast<int (*)(const char*, char*, int*)>(GetProcAddress(dll, "PiService_GetAppIntConfig"));
+    auto getAppFloat = reinterpret_cast<int (*)(const char*, char*, float*)>(GetProcAddress(dll, "PiService_GetAppFloatConfig"));
+    auto getBuffer = reinterpret_cast<const char* (*)()>(GetProcAddress(dll, "PiService_GetThreadGlobalBuffer"));
+    auto profileList = reinterpret_cast<int (*)(int*)>(GetProcAddress(dll, "PiService_ProfileGetList"));
+    auto profileCurrent = reinterpret_cast<int (*)(char*, int)>(GetProcAddress(dll, "PiService_ProfileGetCurrent"));
+    auto profileDetail = reinterpret_cast<int (*)(const char*, int*)>(GetProcAddress(dll, "PiService_ProfileGetDetail"));
+    auto profileStaging = reinterpret_cast<int (*)(const char*, int*)>(GetProcAddress(dll, "PiService_ProfileGetStaging"));
+    int r = -1;
+    for (int i = 0; i < 5 && (r = init()) != 0; ++i) Sleep(500);
+    fprintf(f, "init -> %d\n", r);
+    for (const char* k : {"piplay_support_local_dimming", "piplay_equity_local_dimming_trail_status",
+                          "piplay_equity_local_dimming_trail_timer", "piplay_support_quadviews",
+                          "piplay_support_center_priority_rendering", "runtime_active_pi_openxr", "piplay_screen_brightness",
+                          "runtime_asw_available", "piplay_vr_mode"}) {
+        char key[128];
+        strcpy_s(key, k);
+        int v = -12345;
+        const int rr = getInt(key, &v);
+        fprintf(f, "int %s -> %d = %d\n", k, rr, v);
+    }
+    {
+        char key[] = "piplay_local_dimming_level";
+        float v = -1;
+        const int rr = getFloat(key, &v);
+        fprintf(f, "float %s -> %d = %.3f\n", key, rr, v);
+    }
+    for (const char* k : {"runtime_enable_openxr_quadviews_fr", "runtime_quadviews_rendering_level",
+                          "runtime_enable_foveated_rendering", "runtime_foveated_rendering_level", "runtime_dbg_asw_enable",
+                          "piplay_display_quality_level", "runtime_gpu_upscaling_algorithm"}) {
+        char key[128];
+        strcpy_s(key, k);
+        int v = -12345;
+        const int rr = getAppInt("global", key, &v);
+        fprintf(f, "globalAppInt %s -> %d = %d\n", k, rr, v);
+    }
+    {
+        char key[] = "runtime_pixels_per_display_pixel_rate";
+        float v = -1;
+        const int rr = getAppFloat("global", key, &v);
+        fprintf(f, "globalAppFloat %s -> %d = %.3f\n", key, rr, v);
+    }
+    // No per-game reads here: reading a game without its own config makes the service copy global.json for it.
+    if (profileList && getBuffer) {
+        int size = 0;
+        const int rr = profileList(&size);
+        fprintf(f, "ProfileGetList -> %d size %d: %s\n", rr, size, rr == 0 ? getBuffer() : "");
+        char id[128] = {};
+        fprintf(f, "ProfileGetCurrent -> %d '%s'\n", profileCurrent(id, sizeof id), id);
+        const char* ids[] = {"default", id};
+        for (const char* p : ids) {
+            size = 0;
+            const int d = profileDetail(p, &size);
+            fprintf(f, "ProfileGetDetail(%s) -> %d size %d: %.600s\n", p, d, size, d == 0 ? getBuffer() : "");
+            size = 0;
+            const int s = profileStaging(p, &size);
+            fprintf(f, "ProfileGetStaging(%s) -> %d size %d: %.600s\n", p, s, size, s == 0 ? getBuffer() : "");
+        }
+    } else {
+        fprintf(f, "no profile API\n");
+    }
+    fclose(f);
     return 0;
 }
 

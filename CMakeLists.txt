@@ -10,7 +10,7 @@ set(PD_COMMON_DEFS NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 set(PD_COMMON_OPTS /W4 /permissive- /EHsc /utf-8 /Zc:__cplusplus /external:W0)
 
 # Pure math/layout code, no Windows or PVR dependencies, so it can be unit tested.
-add_library(overlay_core STATIC src/layout.cpp src/idle.cpp src/updatecore.cpp src/keyboardlayout.cpp)
+add_library(overlay_core STATIC src/layout.cpp src/idle.cpp src/updatecore.cpp src/keyboardlayout.cpp src/pimaxconfig.cpp)
 target_include_directories(overlay_core PUBLIC src)
 target_compile_options(overlay_core PRIVATE ${PD_COMMON_OPTS})
 
@@ -20,6 +20,8 @@ add_executable(overlay WIN32
     src/capture.cpp
     src/eyelayer.cpp
     src/games.cpp
+    src/piservice.cpp
+    src/quality.cpp
     src/gamespanel.cpp
     src/input.cpp
     src/keyboardpanel.cpp
@@ -59,3 +61,7 @@ add_executable(updatecore_test tests/updatecore_test.cpp)
 target_link_libraries(updatecore_test PRIVATE overlay_core)
 target_compile_options(updatecore_test PRIVATE ${PD_COMMON_OPTS})
 add_test(NAME updatecore_test COMMAND updatecore_test)
+add_executable(pimaxconfig_test tests/pimaxconfig_test.cpp)
+target_link_libraries(pimaxconfig_test PRIVATE overlay_core)
+target_compile_options(pimaxconfig_test PRIVATE ${PD_COMMON_OPTS})
+add_test(NAME pimaxconfig_test COMMAND pimaxconfig_test)

@@ -19,11 +19,15 @@ int runPanelPreview(const std::wstring& outDir);
 
 // Writes the VR games Pimax's service knows about to `outFile`. Launches nothing.
 int runGamesList(const std::wstring& outFile);
+// Live round trip on Pimax EVO profiles with a throwaway profile; leaves the active profile as it was.
+int runQualityTest(const std::wstring& outFile);
 
 // Saves a few frames of a video (1, 2, 8, 20, 40 s, where present) as BMPs, to inspect recordings.
 int runExtractFrames(const std::wstring& video, const std::wstring& outDir);
 
 // Connects to the Pimax runtime as a regular client, logs what it reports, and exits.
 int runProbe();
+// Read-only dump of Pimax service settings and profiles.
+int runServiceProbe(const std::wstring& outFile);
 
 }  // namespace pd

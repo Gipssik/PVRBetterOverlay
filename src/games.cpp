@@ -17,16 +17,6 @@ using winrt::Windows::Data::Json::JsonObject;
 using winrt::Windows::Data::Json::JsonValueType;
 
 namespace {
-std::wstring pimaxRuntimeDir() {
-    wchar_t buf[MAX_PATH] = {};
-    DWORD size = sizeof buf;
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Pimax", L"RuntimePath", RRF_RT_REG_SZ, nullptr, buf, &size) ==
-        ERROR_SUCCESS) {
-        return buf;
-    }
-    return L"C:\\Program Files\\Pimax\\Runtime";
-}
-
 std::string toUtf8(const std::wstring& s) {
     if (s.empty()) return {};
     const int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
@@ -110,22 +100,8 @@ void GameLibrary::worker() {
                     m_loading = false;
                 }
                 fetchCovers();  // names show right away; covers fill in as they arrive
-            } else if (cmd.kind == Command::ReadSettings) {
-                readSettingsNow();
-            } else if (cmd.kind == Command::WriteInt || cmd.kind == Command::WriteAppInt ||
-                       cmd.kind == Command::WriteAppFloat) {
-                if (ensureService()) {
-                    char* key = cmd.key.data();
-                    int r = -1;
-                    if (cmd.kind == Command::WriteInt && m_setInt) {
-                        r = m_setInt(key, static_cast<int>(cmd.value));
-                    } else if (cmd.kind == Command::WriteAppInt && m_setAppInt) {
-                        r = m_setAppInt("global", key, static_cast<int>(cmd.value));
-                    } else if (cmd.kind == Command::WriteAppFloat && m_setAppFloat) {
-                        r = m_setAppFloat("global", key, static_cast<float>(cmd.value));
-                    }
-                    LOG("settings: %s = %g -> %d", cmd.key.c_str(), cmd.value, r);
-                }
+            } else if (cmd.kind == Command::Run) {
+                cmd.job(ensureService() ? &m_service : nullptr);
             } else {
                 Game game;
                 {
@@ -143,43 +119,20 @@ void GameLibrary::worker() {
     }
 }
 
-bool GameLibrary::ensureService() {
-    if (m_serviceReady) return true;
-    if (!m_dll) {
-        const std::wstring path = pimaxRuntimeDir() + L"\\PiPlayService.dll";
-        // Altered search path: its dependencies live next to it in Pimax's Runtime folder.
-        m_dll = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-        if (!m_dll) {
-            LOG("games: cannot load %ls (error %lu)", path.c_str(), GetLastError());
-            return false;
-        }
-        m_init = reinterpret_cast<InitFn>(GetProcAddress(m_dll, "PiServiceInit"));
-        m_getAppList = reinterpret_cast<GetAppListFn>(GetProcAddress(m_dll, "PiService_GetAppList"));
-        m_startApp = reinterpret_cast<StartAppFn>(GetProcAddress(m_dll, "PiService_StartApp"));
-        m_refreshList = reinterpret_cast<RefreshFn>(GetProcAddress(m_dll, "PiService_RefreshAppList"));
-        m_getInt = reinterpret_cast<GetIntFn>(GetProcAddress(m_dll, "PiService_GetIntConfig"));
-        m_setInt = reinterpret_cast<SetIntFn>(GetProcAddress(m_dll, "PiService_SetIntConfig"));
-        m_getAppInt = reinterpret_cast<GetAppIntFn>(GetProcAddress(m_dll, "PiService_GetAppIntConfig"));
-        m_setAppInt = reinterpret_cast<SetAppIntFn>(GetProcAddress(m_dll, "PiService_SetAppIntConfig"));
-        m_getAppFloat = reinterpret_cast<GetAppFloatFn>(GetProcAddress(m_dll, "PiService_GetAppFloatConfig"));
-        m_setAppFloat = reinterpret_cast<SetAppFloatFn>(GetProcAddress(m_dll, "PiService_SetAppFloatConfig"));
-        if (!m_init || !m_getAppList || !m_startApp) {
-            LOG("games: PiPlayService.dll is missing expected exports");
-            return false;
+bool GameLibrary::ensureService() { return m_service.connect(); }
+
+void GameLibrary::post(Job job, const std::string& coalesceKey) {
+    std::lock_guard lock(m_mutex);
+    if (!coalesceKey.empty()) {
+        for (auto& c : m_commands) {
+            if (c.kind == Command::Run && c.coalesceKey == coalesceKey) {
+                c.job = std::move(job);
+                return;
+            }
         }
     }
-    // Pimax Play retries this too; the service may still be starting.
-    for (int attempt = 1; attempt <= 5; ++attempt) {
-        const int r = m_init();
-        if (r == 0) {
-            m_serviceReady = true;
-            LOG("games: Pimax service connected");
-            return true;
-        }
-        LOG("games: PiServiceInit -> %d (attempt %d)", r, attempt);
-        Sleep(500);
-    }
-    return false;
+    m_commands.push_back({Command::Run, {}, std::move(job), coalesceKey});
+    m_cv.notify_one();
 }
 
 std::vector<Game> GameLibrary::fetchList() {
@@ -187,7 +140,7 @@ std::vector<Game> GameLibrary::fetchList() {
     if (!ensureService()) return out;
 
     std::vector<char> probe(1024, 0);
-    int r = m_getAppList("{\"page\":0,\"pageSize\":0}", probe.data(), static_cast<int>(probe.size()));
+    int r = m_service.getAppList("{\"page\":0,\"pageSize\":0}", probe.data(), static_cast<int>(probe.size()));
     if (r != 0) {
         LOG("games: GetAppList probe -> %d", r);
         return out;
@@ -202,7 +155,7 @@ std::vector<Game> GameLibrary::fetchList() {
 
     std::vector<char> buffer(static_cast<size_t>(bytes) + 1024, 0);
     const std::string params = "{\"page\":1,\"pageSize\":" + std::to_string(total) + "}";
-    r = m_getAppList(params.c_str(), buffer.data(), static_cast<int>(buffer.size()));
+    r = m_service.getAppList(params.c_str(), buffer.data(), static_cast<int>(buffer.size()));
     if (r != 0) {
         LOG("games: GetAppList -> %d", r);
         return out;
@@ -225,86 +178,6 @@ std::vector<Game> GameLibrary::fetchList() {
     LOG("games: %zu apps", out.size());
     for (const auto& g : out) LOG("  %ls  \"%ls\"  [%ls]", g.id.c_str(), g.name.c_str(), g.source.c_str());
     return out;
-}
-
-void GameLibrary::readHeadsetSettings() {
-    std::lock_guard lock(m_mutex);
-    m_commands.push_back({Command::ReadSettings, {}, {}, 0});
-    m_cv.notify_one();
-}
-
-HeadsetSettings GameLibrary::headsetSettings() const {
-    std::lock_guard lock(m_mutex);
-    return m_headset;
-}
-
-void GameLibrary::queueWrite(Command::Kind kind, const char* key, double value) {
-    std::lock_guard lock(m_mutex);
-    // Slider drags produce many writes: keep only the newest pending value per key.
-    for (auto& c : m_commands) {
-        if (c.kind == kind && c.key == key) {
-            c.value = value;
-            return;
-        }
-    }
-    m_commands.push_back({kind, {}, key, value});
-    m_cv.notify_one();
-}
-
-void GameLibrary::setBrightness(int value) {
-    {
-        std::lock_guard lock(m_mutex);
-        m_headset.brightness = value;
-    }
-    queueWrite(Command::WriteInt, "piplay_screen_brightness", value);
-}
-
-void GameLibrary::setRenderQuality(float value) {
-    {
-        std::lock_guard lock(m_mutex);
-        m_headset.renderQuality = value;
-    }
-    // Same pair Pimax Play writes for a custom render resolution (quality level 3 = custom).
-    queueWrite(Command::WriteAppFloat, "runtime_pixels_per_display_pixel_rate", value);
-    queueWrite(Command::WriteAppInt, "piplay_display_quality_level", 3);
-}
-
-void GameLibrary::setSmartSmoothing(bool on) {
-    {
-        std::lock_guard lock(m_mutex);
-        m_headset.smartSmoothing = on;
-    }
-    queueWrite(Command::WriteAppInt, "runtime_dbg_asw_enable", on ? 1 : 0);
-}
-
-void GameLibrary::setFoveated(bool on) {
-    {
-        std::lock_guard lock(m_mutex);
-        m_headset.foveated = on;
-    }
-    queueWrite(Command::WriteAppInt, "runtime_enable_foveated_rendering", on ? 1 : 0);
-}
-
-void GameLibrary::readSettingsNow() {
-    if (!ensureService() || !m_getInt || !m_getAppInt || !m_getAppFloat) return;
-    HeadsetSettings s;
-    int brightness = 0, asw = 0, foveated = 0;
-    float quality = 1.0f;
-    char kBrightness[] = "piplay_screen_brightness";
-    char kQuality[] = "runtime_pixels_per_display_pixel_rate";
-    char kAsw[] = "runtime_dbg_asw_enable";
-    char kFoveated[] = "runtime_enable_foveated_rendering";
-    const bool ok = m_getInt(kBrightness, &brightness) == 0 && m_getAppFloat("global", kQuality, &quality) == 0 &&
-                    m_getAppInt("global", kAsw, &asw) == 0 && m_getAppInt("global", kFoveated, &foveated) == 0;
-    s.valid = ok;
-    s.brightness = brightness;
-    s.renderQuality = quality;
-    s.smartSmoothing = asw != 0;
-    s.foveated = foveated != 0;
-    LOG("settings: read %s brightness=%d quality=%.2f asw=%d foveated=%d", ok ? "ok" : "FAILED", brightness, quality,
-        asw, foveated);
-    std::lock_guard lock(m_mutex);
-    m_headset = s;
 }
 
 void GameLibrary::fetchCovers() {
@@ -347,7 +220,7 @@ void GameLibrary::fetchCovers() {
 bool GameLibrary::startViaService(const std::wstring& id) {
     if (!ensureService()) return false;
     const std::string params = "{\"id\":\"" + toUtf8(id) + "\"}";
-    const int r = m_startApp(params.c_str());
+    const int r = m_service.startApp(params.c_str());
     LOG("games: PiService_StartApp(%ls) -> %d", id.c_str(), r);
     return r == 0;
 }

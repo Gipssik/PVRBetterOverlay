@@ -16,7 +16,7 @@ constexpr float kColPitch = 520, kRowPitch = 300;
 constexpr float kNameHeight = 56;
 constexpr float kViewTop = 115, kViewBottom = GamesPanel::kHeight - 24;
 constexpr D2D1_RECT_F kTitleRect{50, 20, 900, 105};
-constexpr D2D1_RECT_F kCloseRect{1430, 28, 1560, 98};
+constexpr D2D1_RECT_F kCloseRect{1480, 23, 1560, 103};
 
 const D2D1_COLOR_F kBackground{0.07f, 0.08f, 0.11f, 0.92f};
 const D2D1_COLOR_F kBorder{1, 1, 1, 0.08f};
@@ -31,6 +31,8 @@ D2D1_RECT_F tileRect(size_t index, float scroll) {
     const float y = kGridTop + static_cast<float>(index / kColumns) * kRowPitch - scroll;
     return {x, y, x + kTileW, y + kTileH};
 }
+
+D2D1_RECT_F gearRect(const D2D1_RECT_F& tile) { return {tile.right - 84, tile.top + 10, tile.right - 10, tile.top + 84}; }
 }  // namespace
 
 bool GamesPanel::initialize(pvrSessionHandle session, ID3D11Device* device, ID3D11DeviceContext* context) {
@@ -38,7 +40,8 @@ bool GamesPanel::initialize(pvrSessionHandle session, ID3D11Device* device, ID3D
     m_titleFormat = m_surface.makeTextFormat(56, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     m_nameFormat = m_surface.makeTextFormat(36, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     m_messageFormat = m_surface.makeTextFormat(44, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
-    m_closeFormat = m_surface.makeTextFormat(40, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
+    m_iconFormat = m_surface.makeIconFormat(36);
+    m_closeIconFormat = m_surface.makeIconFormat(34);
 
     // Long names end in "…" instead of running into the next tile.
     winrt::com_ptr<IDWriteInlineObject> ellipsis;
@@ -65,6 +68,7 @@ int GamesPanel::hitTest(float u, float v, float scroll, size_t gameCount) const 
     if (y < kViewTop || y > kViewBottom) return kNone;
     for (size_t i = 0; i < gameCount; ++i) {
         D2D1_RECT_F r = tileRect(i, scroll);
+        if (inside(gearRect(r), x, y)) return kGear - static_cast<int>(i);
         r.bottom += kNameHeight;  // the name belongs to the tile too
         if (inside(r, x, y)) return static_cast<int>(i);
     }
@@ -108,7 +112,7 @@ void GamesPanel::draw(const State& s, const std::vector<Game>& games) {
     brush->SetColor(D2D1_COLOR_F{1, 1, 1, s.pressed == kClose ? 0.3f : (s.hover == kClose ? 0.16f : 0.08f)});
     d2d->FillRoundedRectangle({kCloseRect, 24, 24}, brush);
     brush->SetColor(kText);
-    d2d->DrawText(L"Close", 5, m_closeFormat.get(), kCloseRect, brush);
+    d2d->DrawText(L"\uE711", 1, m_closeIconFormat.get(), kCloseRect, brush);  // Cancel (X)
 
     if (games.empty()) {
         const wchar_t* message = s.loading ? L"Loading games…" : L"No VR games found in Pimax Play";
@@ -152,7 +156,17 @@ void GamesPanel::draw(const State& s, const std::vector<Game>& games) {
             d2d->DrawRoundedRectangle(rounded, brush, 6);
         }
 
-        brush->SetColor(hover ? kText : kTextDim);
+        // Gear: the game's Pimax settings.
+        const int gear = kGear - static_cast<int>(i);
+        const D2D1_RECT_F g = gearRect(r);
+        const bool gearHover = s.hover == gear, gearPressed = s.pressed == gear;
+        brush->SetColor(gearPressed ? D2D1_COLOR_F{kAccent.r, kAccent.g, kAccent.b, 0.9f}
+                                    : D2D1_COLOR_F{0.05f, 0.06f, 0.08f, gearHover ? 0.92f : 0.66f});
+        d2d->FillEllipse({{(g.left + g.right) / 2, (g.top + g.bottom) / 2}, (g.right - g.left) / 2, (g.bottom - g.top) / 2}, brush);
+        brush->SetColor(gearHover || gearPressed ? kText : D2D1_COLOR_F{kText.r, kText.g, kText.b, 0.8f});
+        d2d->DrawText(L"\uE713", 1, m_iconFormat.get(), g, brush);  // Settings
+
+        brush->SetColor(hover || gearHover ? kText : kTextDim);
         d2d->DrawText(games[i].name.c_str(), static_cast<UINT32>(games[i].name.size()), m_nameFormat.get(),
                       {r.left + 4, r.bottom + 4, r.right - 4, r.bottom + kNameHeight}, brush);
     }

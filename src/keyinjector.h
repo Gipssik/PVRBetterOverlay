@@ -6,6 +6,8 @@
 // so shortcuts work two-handed (hold Ctrl with one trigger, press C with the other), by latching the
 // modifiers first, or one-handed by sliding: trigger on Shift, move to a letter, let go.
 
+#include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace pd {
@@ -26,6 +28,14 @@ public:
     // Next input language, as Win+Space does.
     void switchLanguage();
 
+    // Typing into the overlay itself (a profile name): while a sink is set, key presses (and repeats) go to
+    // it instead of Windows. Setting or clearing it lets go of every key first.
+    using Sink = std::function<void(uint16_t vk)>;
+    void setCapture(Sink sink);
+    bool capturing() const { return static_cast<bool>(m_sink); }
+    // Whether a key with this virtual-key code is down (held or latched).
+    bool vkDown(uint16_t vk) const;
+
     bool isDown(int key) const { return key >= 0 && key < static_cast<int>(m_down.size()) && m_down[key]; }
     bool isLatched(int key) const { return key >= 0 && key < static_cast<int>(m_latched.size()) && m_latched[key]; }
     bool shiftDown() const;
@@ -41,6 +51,7 @@ private:
     void sync();
     void send(int key, bool down);
 
+    Sink m_sink;
     std::vector<bool> m_down;     // what Windows was told
     std::vector<bool> m_latched;
     int m_hand[2] = {-1, -1};

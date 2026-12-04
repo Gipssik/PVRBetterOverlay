@@ -22,13 +22,16 @@ like the original, draws it over games and sends the home button to it.
 - **Virtual keyboard**: a full keyboard below the toolbar. Keys can be held with the trigger or latched with
   a stick click, so shortcuts like Ctrl+Shift+Esc work; slide from Shift to a letter for one capital. Key
   labels follow your Windows input language, and a globe key switches it.
-- **Games**: your Pimax Play library with covers. Games start the same way Pimax Play's Play button
-  starts them, so per-game profiles still apply.
+- **Games**: your Pimax library with covers. Games start the same way Pimax's Play button starts them,
+  so per-game settings still apply. The gear on a tile sets that game's own render quality, Quad Views,
+  Center Rendering, Smart Smoothing and half frame rate.
 - **Theater mode**: just the primary screen, big and far away, with dimmed scenery.
 - **Passthrough**: Pimax's camera view behind your screens.
 - **Screenshot and Record**: PNG / MP4 of the headset view, with system audio and microphone.
-- **Settings in the headset**: screen size and distance, Pimax brightness, render quality, Smart
-  Smoothing, foveated rendering, Windows audio output / input.
+- **Pimax settings and EVO profiles in the headset**: brightness, local dimming, render quality, Quad
+  Views, Center Rendering, Smart Smoothing; switch, save, revert, create and delete Pimax EVO profiles
+  without taking the headset off.
+- **Settings in the headset**: screen size and distance, headset volume, Windows audio output / input.
 - **Calibrate**: Pimax's room setup and quick floor calibration.
 - **Environment**: calm "above the clouds" scenery while no game is running.
 - **Screen off when idle**: the headset display turns off after Pimax's timeout (2 min by default)
@@ -36,11 +39,15 @@ like the original, draws it over games and sends the home button to it.
 - **Updates from the headset**: new releases show up in Settings > Updates; "Update now" installs them
   without leaving VR.
 
-| Games library | Settings |
+| Games library (the gear opens a game's settings) | A game's own Pimax settings |
 |---|---|
-| ![Games sheet: the Pimax Play library with covers](docs/screenshots/games.jpg) | ![Settings sheet, Display tab](docs/screenshots/settings.jpg) |
-| **Headset settings** | **Theater mode** |
-| ![Settings sheet, Headset tab: brightness, render quality, Smart Smoothing, foveated rendering](docs/screenshots/headset-settings.jpg) | ![Theater mode: one large screen, dimmed scenery](docs/screenshots/theater.jpg) |
+| ![Games sheet: the Pimax library with covers and a gear on each tile](docs/screenshots/games.jpg) | ![A game's settings: render quality, Quad Views, Center Rendering, Smart Smoothing, half frame rate](docs/screenshots/game-settings.jpg) |
+| **Quality: render quality, Quad Views, Center Rendering, EVO profile** | **Pimax EVO profiles: switch or delete** |
+| ![Settings sheet, Quality tab](docs/screenshots/quality.jpg) | ![The profile list with delete buttons](docs/screenshots/profiles.jpg) |
+| **New profile, named on the virtual keyboard** | **Headset: volume, brightness, local dimming** |
+| ![New profile name typed on the virtual keyboard, with game-name suggestions](docs/screenshots/new-profile.jpg) | ![Settings sheet, Headset tab](docs/screenshots/headset-settings.jpg) |
+| **Display settings** | **Theater mode** |
+| ![Settings sheet, Display tab](docs/screenshots/settings.jpg) | ![Theater mode: one large screen, dimmed scenery](docs/screenshots/theater.jpg) |
 
 ## Install
 
@@ -126,9 +133,19 @@ The screens come back automatically when a game exits.
   - *Display*: size and distance sliders (theater has its own), curved / flat, environment, recenter,
     room setup.
   - *Headset*: the headset's speaker **volume** and mute, like in Pimax's overlay (the headset's own audio
-    device, whichever device is the Windows default); brightness, render quality (applies to games started
-    afterwards), Smart Smoothing, foveated rendering. The last four are Pimax Play's global defaults;
-    per-game profiles can override them.
+    device, whichever device is the Windows default); brightness and **local dimming** (on headsets that
+    have it, with the trial status).
+  - *Quality*: the active **Pimax EVO profile** and render quality, **Quad Views** (Off / Performance /
+    Balanced / Quality / Extreme), **Center Rendering** (Off / Performance / Balanced / Quality) and Smart
+    Smoothing, the same settings as in Pimax EVO. Changing one marks the profile *changed*: **Save** keeps
+    it in the profile, **Revert** goes back. Tap the profile to switch (it asks first if there are unsaved
+    changes); **New** makes a profile from the current settings, named on the virtual keyboard or after a
+    game; the trash icon deletes one (not Default or the active profile, as in EVO). EVO's built-in Default profile can't be overwritten, so Save there makes a new one, as in EVO.
+    With Pimax Play (no profiles) the same controls change Pimax's global settings.
+  - *A game's settings* (the gear on its tile in Games): render quality preset or custom scale, Quad Views,
+    Center Rendering (for one game these two exclude each other, as in EVO), Smart Smoothing, half frame
+    rate, Reset, Play. Pimax applies them when it starts the game (Pimax EVO, Pimax Play or Games here). A
+    game without settings of its own shows the global ones until something is changed.
   - *Audio*: the Windows default output / input. The first change remembers what was set before, and
     **Restore previous** puts it back.
   - *Updates*: the running version, update status and what's new, **Update now** / **Skip this version** /
@@ -170,7 +187,8 @@ The screen-off timeout is Pimax's own setting (`screen_off_timeout_second` in
   downloading game covers and the update check (`api.github.com`, every 6 hours; Settings > Updates turns
   it off).
 - Text is slightly softer **while recording** (see the mirror workaround below); normal use is unaffected.
-- Not replicated from Pimax's overlay: its in-headset Pimax settings menu, the gamepad-emulation mode,
+- Not replicated from Pimax's overlay: the rest of its in-headset Pimax settings menu (FOV, color, IPD and
+  the like; the common settings are in Settings > Headset / Quality), the gamepad-emulation mode,
   Pimax notifications, and the play-area boundary for native PVR / OpenXR apps (SteamVR games still get
   SteamVR's chaperone).
 - No controller battery levels: querying them through the runtime stalls Pimax's tracking for seconds.
@@ -205,7 +223,9 @@ build\Release\pi_overlay.exe --test-capture <dir>          # BMP per monitor + l
 build\Release\pi_overlay.exe --probe                       # connect to the runtime, log what it reports
 build\Release\pi_overlay.exe --preview-environment <dir>   # render the environment to env_*.bmp
 build\Release\pi_overlay.exe --preview-panel <dir>         # render the toolbar and sheets to *.bmp
-build\Release\pi_overlay.exe --games <file>                # list Pimax's game library (launches nothing)
+build\Release\pi_overlay.exe --games <file>                # Pimax's game library and EVO profiles (changes nothing)
+build\Release\pi_overlay.exe --service-probe <file>        # raw Pimax service values the settings use (read-only)
+build\Release\pi_overlay.exe --quality-test <file>         # live EVO profile round trip with a throwaway profile
 build\Release\pi_overlay.exe --extract-frames <mp4> <dir>  # frames from a recording
 build\Release\pi_overlay.exe --check-update                # ask GitHub for the latest release (logged)
 build\Release\pi_overlay.exe --update-now                  # install it (release installs only)
@@ -217,7 +237,8 @@ above were taken): write commands, one per line, to `%LOCALAPPDATA%\PVRBetterOve
 ```
 awake on            keep the display from turning off     controllers off    hide controllers and lasers
 recenter full       face the screens squarely             layout 1.7 1.45    primary width / distance (saved)
-sheet games         games | settings | none               tab headset        display | headset | audio | updates | tips
+sheet games         games | settings | none               tab headset        display | headset | quality | audio | updates | tips
+quality-view new    main | profiles | new                 game-settings 3    a game's settings page (tile index)
 theater on          on | off                              show on            on | off
 screenshot          right-eye PNG                         record-test        silent 5 s recording
 passthrough         toggle                                keyboard on        on | off
@@ -247,6 +268,14 @@ Controllers use the real Crystal controller models from Pimax's SteamVR driver
   shows, and launch through `PiService_StartApp`, what Pimax Play's Play button calls, so the per-game
   profile applies. If the service isn't reachable, the game starts from its Steam URL / exe (without the
   profile; the log says so). Covers are cached in `%LOCALAPPDATA%\PVRBetterOverlay\covers`.
+- **Pimax settings and profiles** use the same service calls as Pimax EVO (`PiService_Get/Set*Config`,
+  `PiService_Profile*`) and follow EVO's rules, read from its UI code: which keys a profile applies and
+  with which types, merging over the Default profile, skipping refresh rate and FOV for a profile made on
+  another headset, and the Default profile's unsaved-changes patch. Before its first change in a session
+  the overlay copies `%APPDATA%\Pimax\ConfigProfile` and `AppConfig` to
+  `%LOCALAPPDATA%\PVRBetterOverlay\pimax-backup` (the last 10 are kept), and it logs every write.
+  Reading a game's settings through the service saves a full copy of the global settings for a game that
+  has none, so such games are shown with the global values and only written when changed.
 - **Recording** runs `Runtime\PimaxToolkit.exe record undistorted --eye RIGHT ...`, the recorder behind
   Pimax Play's capture feature: undistorted right-eye view of everything in the headset plus system audio
   and microphone. Stopping sends `PimaxToolkit record stop` and waits for the MP4 to be finalized.

@@ -1,7 +1,8 @@
 #pragma once
 
 // The "Games" sheet that slides up above the toolbar: a scrollable 3-column grid of cover tiles.
-// Clicking a tile launches the game through Pimax's service (see GameLibrary).
+// Clicking a tile launches the game through Pimax's service (see GameLibrary); the gear in a tile's corner
+// opens the game's Pimax settings.
 
 #include <string>
 #include <unordered_map>
@@ -18,11 +19,15 @@ public:
     static constexpr int kHeight = 1000;
     static constexpr int kNone = -1;
     static constexpr int kClose = -2;
+    // Hit codes for a tile's gear button: kGear - index.
+    static constexpr int kGear = -1000;
+    static bool isGear(int hit) { return hit <= kGear; }
+    static int gearTile(int hit) { return kGear - hit; }
 
     struct State {
         uint64_t gamesVersion = 0;
         bool loading = false;
-        int hover = kNone;    // tile index, kClose or kNone
+        int hover = kNone;    // tile index, a gear code, kClose or kNone
         int pressed = kNone;
         float scroll = 0;     // pixels
         bool operator==(const State&) const = default;
@@ -48,7 +53,7 @@ private:
     winrt::com_ptr<IDWriteTextFormat> m_titleFormat;
     winrt::com_ptr<IDWriteTextFormat> m_nameFormat;
     winrt::com_ptr<IDWriteTextFormat> m_messageFormat;
-    winrt::com_ptr<IDWriteTextFormat> m_closeFormat;
+    winrt::com_ptr<IDWriteTextFormat> m_iconFormat, m_closeIconFormat;
     std::unordered_map<std::wstring, winrt::com_ptr<ID2D1Bitmap>> m_covers;  // by cover path; null = unreadable
     State m_drawn;
     bool m_hasImage = false;
