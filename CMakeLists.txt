@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(PVRBetterOverlay VERSION 0.2.0 LANGUAGES CXX RC)
+project(PVRBetterOverlay VERSION 0.3.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,7 +10,8 @@ set(PD_COMMON_DEFS NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 set(PD_COMMON_OPTS /W4 /permissive- /EHsc /utf-8 /Zc:__cplusplus /external:W0)
 
 # Pure math/layout code, no Windows or PVR dependencies, so it can be unit tested.
-add_library(overlay_core STATIC src/layout.cpp src/idle.cpp src/updatecore.cpp src/keyboardlayout.cpp src/pimaxconfig.cpp)
+add_library(overlay_core STATIC src/layout.cpp src/idle.cpp src/updatecore.cpp src/keyboardlayout.cpp src/pimaxconfig.cpp
+    src/fpsmeter.cpp)
 target_include_directories(overlay_core PUBLIC src)
 target_compile_options(overlay_core PRIVATE ${PD_COMMON_OPTS})
 
@@ -30,6 +31,7 @@ add_executable(overlay WIN32
     src/panel.cpp
     src/recorder.cpp
     src/settingspanel.cpp
+    src/fpshud.cpp
     src/audio.cpp
     src/uisurface.cpp
     src/log.cpp
@@ -65,3 +67,7 @@ add_executable(pimaxconfig_test tests/pimaxconfig_test.cpp)
 target_link_libraries(pimaxconfig_test PRIVATE overlay_core)
 target_compile_options(pimaxconfig_test PRIVATE ${PD_COMMON_OPTS})
 add_test(NAME pimaxconfig_test COMMAND pimaxconfig_test)
+add_executable(fpsmeter_test tests/fpsmeter_test.cpp)
+target_link_libraries(fpsmeter_test PRIVATE overlay_core)
+target_compile_options(fpsmeter_test PRIVATE ${PD_COMMON_OPTS})
+add_test(NAME fpsmeter_test COMMAND fpsmeter_test)

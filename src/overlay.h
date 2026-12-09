@@ -11,6 +11,8 @@
 #include "PVR_API_D3D.h"
 #include "capture.h"
 #include "eyelayer.h"
+#include "fpshud.h"
+#include "fpsmeter.h"
 #include "input.h"
 #include "models.h"
 #include "gamespanel.h"
@@ -73,6 +75,8 @@ private:
     bool wantEnvironment() const;
     bool wantComposited() const;
     bool wantPassthroughLayer() const;
+    bool wantFpsHud() const;
+    void updateFpsHud(double now);
     void publishVisibility(bool force);
     PanelTarget placePanel(const PanelTarget& ideal, float dt);
     void buildPointerVisuals(std::vector<Ribbon>& ribbons, std::vector<Dot>& dots, std::vector<MeshDraw>& meshes) const;
@@ -218,6 +222,15 @@ private:
     Screenshotter m_screenshot;
 
     int m_publishedComposited = -1;  // last show_overlay value sent
+
+    // FPS counter: a head-locked plate in a corner of the view, also over games.
+    FpsHud m_fpsHud;
+    bool m_fpsHudOk = false;
+    FpsHud::State m_fpsState;
+    RateMeter m_appFrames, m_loopFrames;  // pvrPerfStats app frame index; our own frame loop
+    long long m_loopFrameCount = 0;
+    float m_refreshHz = 0;
+    double m_nextFpsSample = 0, m_nextFpsLog = 0, m_nextRefreshRead = 0;
 
 
     bool m_wasMounted = false;

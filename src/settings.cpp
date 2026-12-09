@@ -87,6 +87,9 @@ Settings Settings::load(const std::wstring& path) {
     s.pointerSmoothing = readFloat(path, L"pointer_smoothing", s.pointerSmoothing, 0.0f, 0.95f);
     s.updateCheck = readBool(path, L"update_check", s.updateCheck);
     s.updateSkipped = readString(path, L"update_skipped");
+    s.fpsCounter = readBool(path, L"fps_counter", s.fpsCounter);
+    s.fpsCorner = static_cast<int>(readFloat(path, L"fps_corner", static_cast<float>(s.fpsCorner), 0, 3));
+    s.fpsSize = static_cast<int>(readFloat(path, L"fps_size", static_cast<float>(s.fpsSize), 0, 2));
     return s;
 }
 
@@ -112,6 +115,9 @@ void Settings::save(const std::wstring& path) const {
     writeFloat(path, L"pointer_smoothing", pointerSmoothing);
     writeBool(path, L"update_check", updateCheck);
     writeString(path, L"update_skipped", updateSkipped);
+    writeBool(path, L"fps_counter", fpsCounter);
+    writeFloat(path, L"fps_corner", static_cast<float>(fpsCorner));
+    writeFloat(path, L"fps_size", static_cast<float>(fpsSize));
 }
 
 }  // namespace pd

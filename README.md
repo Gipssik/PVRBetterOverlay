@@ -32,6 +32,8 @@ like the original, draws it over games and sends the home button to it.
   Views, Center Rendering, Smart Smoothing; switch, save, revert, create and delete Pimax EVO profiles
   without taking the headset off.
 - **Settings in the headset**: screen size and distance, headset volume, Windows audio output / input.
+- **FPS counter**: frame rate and frame time in a corner of the view (you pick which one and the size), over
+  games too; green at the headset's refresh rate, yellow around half (Smart Smoothing, marked "SS"), red below.
 - **Calibrate**: Pimax's room setup and quick floor calibration.
 - **Environment**: calm "above the clouds" scenery while no game is running.
 - **Screen off when idle**: the headset display turns off after Pimax's timeout (2 min by default)

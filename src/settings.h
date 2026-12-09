@@ -23,6 +23,9 @@ struct Settings {
     float pointerPitchDeg = 0.0f;  // tilt the laser relative to the controller's forward axis
     float pointerSmoothing = 0.5f; // 0 = raw, closer to 1 = steadier but laggier cursor
     bool updateCheck = true;       // check GitHub for new releases in the background
+    bool fpsCounter = false;       // frame rate in a corner of the view, also over games
+    int fpsCorner = 0;             // FpsCorner: 0 top left, 1 top right, 2 bottom left, 3 bottom right
+    int fpsSize = 1;               // 0 small, 1 medium, 2 large
     std::wstring updateSkipped;    // release version the user chose to skip ("Skip this version")
 
     static Settings load(const std::wstring& path);

@@ -35,7 +35,8 @@ constexpr D2D1_RECT_F kRecenterRect{60, 760, 480, 900};
 constexpr D2D1_RECT_F kRoomSetupRect{500, 760, 920, 900};
 
 // Headset tab rows.
-constexpr float kHsVolume = 190, kHsBrightness = 340, kHsDimming = 480;
+constexpr float kHsVolume = 190, kHsBrightness = 320, kHsDimming = 440;
+constexpr float kHsFps = 580, kHsFpsCorner = 680, kHsFpsSize = 775;
 constexpr D2D1_RECT_F kMuteRect{330, kHsVolume - 40, 420, kHsVolume + 40};
 constexpr D2D1_RECT_F kHeadsetNoteRect{60, 860, 1540, 960};
 
@@ -228,6 +229,11 @@ SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
             if (inside(kRoomSetupRect, x, y)) return {SettingsControl::RoomSetup};
             break;
         case SettingsTab::Headset:
+            if (inside(rowRect(kHsFps), x, y)) return {SettingsControl::FpsCounter};
+            if (auto h = choice(kHsFpsCorner, s.fpsCorner, SettingsControl::FpsCorner); h.control != SettingsControl::None) {
+                return h;
+            }
+            if (auto h = choice(kHsFpsSize, s.fpsSize, SettingsControl::FpsSize); h.control != SettingsControl::None) return h;
             if (s.volumeValid) {
                 if (inside(kMuteRect, x, y)) return {SettingsControl::HeadsetMute};
                 if (slider(kHsVolume)) return {SettingsControl::HeadsetVolume};
@@ -551,6 +557,10 @@ void SettingsPanel::draw(const State& s) {
 void SettingsPanel::drawHeadset(const State& s) {
     auto* d2d = m_surface.d2d();
     auto* brush = m_surface.brush();
+    // The FPS counter is ours, so it works without Pimax's service.
+    drawToggle(kHsFps, SettingsControl::FpsCounter, L"FPS counter", s.fpsCounter, s, L"In a corner of the view, over games too");
+    drawChoice(kHsFpsCorner, SettingsControl::FpsCorner, L"Corner", s.fpsCorner, s);
+    drawChoice(kHsFpsSize, SettingsControl::FpsSize, L"Counter size", s.fpsSize, s);
     if (s.volumeValid) {
         drawSlider(kHsVolume, SettingsControl::HeadsetVolume, L"Volume", s.muted ? 0.0f : s.volume,
                    s.muted ? std::wstring(L"Muted") : s.volumeText, s);

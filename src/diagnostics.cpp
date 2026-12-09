@@ -18,6 +18,7 @@
 #include "PVR_API.h"
 #include "capture.h"
 #include "eyelayer.h"
+#include "fpshud.h"
 #include "games.h"
 #include "gamespanel.h"
 #include "keyboardpanel.h"
@@ -324,6 +325,9 @@ int runPanelPreview(const std::wstring& outDir) {
     ss.dimmingText = L"70%";
     ss.dimmingNote = L"Local dimming trial: 12 days left.";
     ss.headsetNote = L"Brightness and local dimming are part of the Pimax EVO profile (Le Mans Ultimate, Quality tab).";
+    ss.fpsCounter = true;
+    ss.fpsCorner = {{L"Top left", L"Top right", L"Bottom left", L"Bottom right"}, 1, true};
+    ss.fpsSize = {{L"Small", L"Medium", L"Large"}, 1, true};
     auto choice = [](const std::vector<pimax::Option>& options, int value, bool enabled) {
         SettingsPanel::Choice c;
         for (size_t i = 0; i < options.size(); ++i) {
@@ -434,6 +438,18 @@ int runPanelPreview(const std::wstring& outDir) {
     ss.updateNote = L"Developer build in D:\\src\\bin: update it with scripts\\deploy.ps1.";
     saveTextureBmp(device.get(), ctx.get(), settings.drawPreview(ss), {SettingsPanel::kWidth, SettingsPanel::kHeight},
                    outDir + L"\\settings_updates_dev.bmp");
+
+    // FPS counter: on target, with Smart Smoothing, struggling, nothing known yet.
+    FpsHud hud;
+    if (!hud.initialize(nullptr, device.get(), ctx.get())) return 1;
+    const std::pair<const wchar_t*, FpsHud::State> huds[] = {
+        {L"fps_good", {L"90", L"11.1 ms", false, 0, false}},       {L"fps_smoothing", {L"45", L"22.2 ms", true, 1, false}},
+        {L"fps_bad_right", {L"27", L"37.0 ms", false, 2, true}},   {L"fps_smoothing_right", {L"45", L"22.2 ms", true, 1, true}},
+        {L"fps_120_right", {L"120", L"8.3 ms", false, 0, true}},   {L"fps_unknown", {L"–", L"– ms", false, -1, false}}};
+    for (const auto& [name, state] : huds) {
+        saveTextureBmp(device.get(), ctx.get(), hud.drawPreview(state), {FpsHud::kWidth, FpsHud::kHeight},
+                       outDir + L"\\" + name + L".bmp");
+    }
 
     // Keyboard: Ctrl and Shift latched, a key under the laser, one held by a trigger.
     KeyboardPanel keyboard;
@@ -697,6 +713,13 @@ int runProbe() {
         for (const char* key : {"launcher_default_mode", "enable_pvr_home", "active_client_pid", "overlay_pid",
                                 "display_blank", "screen_off_timeout_second", "standby_timeout_min"}) {
             LOG("probe: int config %s = %d", key, pvr_getIntConfig(session, key, -12345));
+        }
+        LOG("probe: client_fps = int %d / float %.2f", pvr_getIntConfig(session, "client_fps", -12345),
+            pvr_getFloatConfig(session, "client_fps", -12345.0f));
+        if (pvr_getPerfStats(session, &ps) == pvr_success && ps.FrameStatsCount > 0) {
+            const auto& f = ps.FrameStats[0];
+            LOG("probe: perf app frame %lld, compositor frame %lld, smart smoothing %d", f.AppFrameIndex,
+                f.CompositorFrameIndex, f.AssIsActive);
         }
         for (const auto prop : {pvrTrackedDeviceProp_Audio_PlaybackDeviceId_String, pvrTrackedDeviceProp_Audio_RecordingDeviceId_String}) {
             char buf[512] = {};

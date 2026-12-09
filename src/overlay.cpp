@@ -37,6 +37,7 @@ constexpr float kMinQuality = 0.5f, kMaxQuality = 2.0f;  // render scale sliders
 constexpr double kIdleSampleSeconds = 0.1;
 constexpr double kIdleConfigReadSeconds = 10.0;  // picks up Pimax Play changes to the timeout
 constexpr int kDefaultScreenOffSeconds = 120;     // Pimax's default screen_off_timeout_second
+constexpr double kFpsSampleSeconds = 0.5;         // FPS counter refresh
 
 pvrPosef toPvr(const Pose& p) {
     pvrPosef out{};
@@ -72,6 +73,7 @@ Overlay::~Overlay() {
     m_gamesPanel.shutdown();
     m_settingsPanel.shutdown();
     m_keyboardPanel.shutdown();
+    m_fpsHud.shutdown();
     destroyScreens();
     if (m_session) pvr_destroySession(m_session);
     if (m_env) pvr_shutdown(m_env);
@@ -121,6 +123,7 @@ bool Overlay::initialize() {
         m_gamesPanelOk = m_gamesPanel.initialize(m_session, m_device.get(), m_context.get());
         m_settingsPanelOk = m_settingsPanel.initialize(m_session, m_device.get(), m_context.get());
         m_keyboardPanelOk = m_keyboardPanel.initialize(m_session, m_device.get(), m_context.get());
+        m_fpsHudOk = m_fpsHud.initialize(m_session, m_device.get(), m_context.get());
     } catch (const winrt::hresult_error& e) {
         LOG("panel init failed 0x%08lx", static_cast<unsigned long>(e.code()));
     }
@@ -373,10 +376,74 @@ void Overlay::togglePassthrough() {
     LOG("passthrough: toggle_vst=%d -> %d (now %s)", m_vstToggleValue, r, m_passthroughOn ? "on" : "off");
 }
 
-// Whether the runtime should composite our layers at all: while the screens are shown, and also while
-// they're hidden but no game is running, so our environment (or the passthrough view) replaces Pimax's
-// space background.
-bool Overlay::wantComposited() const { return m_visible || wantEnvironment() || wantPassthroughLayer(); }
+// Whether the runtime should composite our layers at all: while the screens are shown, while they're
+// hidden but no game is running, so our environment (or the passthrough view) replaces Pimax's space
+// background, and whenever the FPS counter is on.
+bool Overlay::wantComposited() const {
+    return m_visible || wantEnvironment() || wantPassthroughLayer() || wantFpsHud();
+}
+
+// The FPS counter keeps the overlay composited over games, with only this small head-locked layer.
+bool Overlay::wantFpsHud() const { return m_settings.fpsCounter && m_fpsHudOk; }
+
+void Overlay::updateFpsHud(double now) {
+    if (now < m_nextFpsSample) return;
+    m_nextFpsSample = now + kFpsSampleSeconds;
+    if (now >= m_nextRefreshRead) {
+        // The headset's refresh rate can change with Pimax's settings (72 / 90 / 120 Hz...).
+        m_nextRefreshRead = now + 5.0;
+        pvrDisplayInfo display{};
+        if (pvr_getEyeDisplayInfo(m_session, pvrEye_Left, &display) == pvr_success) m_refreshHz = display.refresh_rate;
+    }
+
+    // What pi_server reports for the app in front (Pimax's own overlay showed this as its FPS counter)...
+    float client = pvr_getFloatConfig(m_session, "client_fps", -1.0f);
+    if (client <= 0) client = std::max(client, static_cast<float>(pvr_getIntConfig(m_session, "client_fps", -1)));
+    // ...the runtime's frame statistics, and as a last resort how fast our own frame loop runs.
+    pvrPerfStats stats{};
+    bool smoothing = false;
+    if (pvr_getPerfStats(m_session, &stats) == pvr_success && stats.FrameStatsCount > 0) {
+        m_appFrames.add(now, stats.FrameStats[0].AppFrameIndex);
+        smoothing = stats.FrameStats[0].AssIsActive != 0;
+    }
+    m_loopFrames.add(now, m_loopFrameCount);
+    const auto app = m_appFrames.rate();
+    const auto loop = m_loopFrames.rate();
+
+    double fps = -1;
+    const char* source = "none";
+    if (client > 0) {
+        fps = client;
+        source = "client_fps";
+    } else if (app && *app > 0) {
+        fps = *app;
+        source = "perf stats";
+    } else if (loop && *loop > 0) {
+        fps = *loop;
+        source = "frame loop";
+    }
+    if (now >= m_nextFpsLog) {
+        m_nextFpsLog = now + 10.0;
+        LOG("fps: %.1f from %s (client_fps %.1f, app %.1f, loop %.1f, refresh %.0f Hz, smart smoothing %d, game %u)", fps,
+            source, client, app.value_or(-1), loop.value_or(-1), m_refreshHz, smoothing ? 1 : 0, m_otherAppPid);
+    }
+
+    FpsHud::State st;
+    st.smoothing = smoothing;
+    if (fps > 0) {
+        wchar_t text[32];
+        swprintf(text, 32, L"%d", static_cast<int>(std::lround(fps)));
+        st.fps = text;
+        swprintf(text, 32, L"%.1f ms", 1000.0 / fps);
+        st.frameTime = text;
+        st.tone = fpsTone(fps, m_refreshHz);
+    } else {
+        st.fps = L"–";
+        st.frameTime = L"– ms";
+        st.tone = -1;
+    }
+    m_fpsState = st;
+}
 
 // pi_vst.exe only draws the camera view while some client submits a VST layer (the runtime reports it as
 // vst_layer_exist); Pimax's overlay does that, so we do too. Over a game only while the screens are shown:
@@ -1201,6 +1268,19 @@ void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, doub
             m_settings.environment = !m_settings.environment;
             m_settingsDirtyAt = now;
             break;
+        case SettingsControl::FpsCounter:
+            m_settings.fpsCounter = !m_settings.fpsCounter;
+            LOG("fps counter %s", m_settings.fpsCounter ? "on" : "off");
+            m_settingsDirtyAt = now;
+            break;
+        case SettingsControl::FpsCorner:
+            if (hit.index >= 0 && hit.index < kFpsCornerCount) m_settings.fpsCorner = hit.index;
+            m_settingsDirtyAt = now;
+            break;
+        case SettingsControl::FpsSize:
+            if (hit.index >= 0 && hit.index < kFpsSizeCount) m_settings.fpsSize = hit.index;
+            m_settingsDirtyAt = now;
+            break;
         case SettingsControl::Recenter: recenter(head); break;
         case SettingsControl::RoomSetup:
             openSheet(Sheet::None);
@@ -1317,6 +1397,9 @@ SettingsPanel::State Overlay::settingsState() const {
     s.distanceText = text;
     s.curved = m_settings.layout.curved;
     s.environment = m_settings.environment;
+    s.fpsCounter = m_settings.fpsCounter;
+    s.fpsCorner = {{L"Top left", L"Top right", L"Bottom left", L"Bottom right"}, m_settings.fpsCorner, true};
+    s.fpsSize = {{L"Small", L"Medium", L"Large"}, m_settings.fpsSize, true};
 
     // Pimax settings
     const QualityState q = m_quality.state();
@@ -1720,6 +1803,7 @@ int Overlay::run() {
     pvrLayerEyeFov pointerLayer{};
     pvrLayerEyeFov envLayer{};
     bool envShown = false;
+    pvrLayerQuad fpsQuad{};
 
     LOG("entering frame loop");
     for (;;) {
@@ -1957,6 +2041,25 @@ int Overlay::run() {
             }
         }
 
+        // FPS counter on top of everything, ours and the game's. Head-locked: the pose is relative to the head.
+        if (wantFpsHud()) {
+            updateFpsHud(now);
+            const auto corner = static_cast<FpsCorner>(m_settings.fpsCorner);
+            m_fpsState.alignRight = corner == FpsCorner::TopRight || corner == FpsCorner::BottomRight;
+            if (m_fpsHud.update(m_fpsState)) {
+                const auto place = fpsHudPlacement(corner, m_settings.fpsSize,
+                                                   static_cast<float>(FpsHud::kHeight) / FpsHud::kWidth);
+                fpsQuad = {};
+                fpsQuad.Header.Type = pvrLayerType_Quad;
+                fpsQuad.Header.Flags = pvrLayerFlag_HeadLocked;
+                fpsQuad.ColorTexture = m_fpsHud.chain();
+                fpsQuad.Viewport = {0, 0, FpsHud::kWidth, FpsHud::kHeight};
+                fpsQuad.QuadPoseCenter = toPvr(place.pose);
+                fpsQuad.QuadSize = {place.widthM, place.heightM};
+                layerPtrs.push_back(&fpsQuad.Header);
+            }
+        }
+
         // The runtime rejects an empty layer list, so submit a single disabled layer while hidden.
         static const pvrLayerHeader kDisabledLayer{pvrLayerType_Disabled, 0};
         if (layerPtrs.empty()) layerPtrs.push_back(&kDisabledLayer);
@@ -1966,6 +2069,7 @@ int Overlay::run() {
             LOG("pvr_endFrame -> %d (frame %lld, %zu layers)", endResult, frameIndex, layerPtrs.size());
         }
         ++frameIndex;
+        ++m_loopFrameCount;
     }
 }
 

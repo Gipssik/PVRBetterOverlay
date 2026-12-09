@@ -2,7 +2,7 @@
 
 // The "Settings" sheet that slides up above the toolbar, with six tabs:
 //   Display: size and distance sliders, curved/flat, environment, recenter, room setup
-//   Headset: speaker volume, Pimax brightness and local dimming
+//   Headset: speaker volume, Pimax brightness and local dimming, the FPS counter
 //   Quality: Pimax EVO profile (switch / save / revert / new), render quality, Quad Views, Center Rendering,
 //            Smart Smoothing; plus the profile list and the new-profile name views
 //   Audio:   Windows default output / input devices, and restoring the previous ones
@@ -38,6 +38,9 @@ enum class SettingsControl {
     HeadsetMute,
     Brightness,
     LocalDimming,
+    FpsCounter,
+    FpsCorner,  // index = corner
+    FpsSize,    // index = size
     // Quality tab
     ProfileOpen,     // the profile button: opens the list
     ProfileSave,
@@ -124,6 +127,8 @@ public:
         float dimming = 1.0f;
         std::wstring dimmingText, dimmingNote;
         std::wstring headsetNote;  // where these settings are saved
+        bool fpsCounter = false;
+        Choice fpsCorner, fpsSize;
         // Quality
         QualityView qualityView = QualityView::Main;
         bool profilesAvailable = false;
