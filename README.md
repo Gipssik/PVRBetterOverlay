@@ -57,6 +57,10 @@ like the original, draws it over games and sends the home button to it.
 | ![New profile name typed on the virtual keyboard, with game-name suggestions](docs/screenshots/new-profile.jpg) | ![Settings sheet, Headset tab](docs/screenshots/headset-settings.jpg) |
 | **Display settings** | **Theater mode** |
 | ![Settings sheet, Display tab](docs/screenshots/settings.jpg) | ![Theater mode: one large screen, dimmed scenery](docs/screenshots/theater.jpg) |
+| **Sim racing widgets in Le Mans Ultimate: radar, lap times, fuel, tyres, damage** | **Relative and standings by the A-pillar** |
+| ![Le Mans Ultimate cockpit with the radar over the track and lap times, fuel / energy, tyres and damage widgets by the dashboard](docs/screenshots/racing.jpg) | ![Le Mans Ultimate cockpit with the relative widget above the A-pillar](docs/screenshots/racing-relative.jpg) |
+| **Widgets sheet in the game** | **A widget's settings** |
+| ![Widgets sheet over the game: each widget's switch and where it stays](docs/screenshots/widgets.jpg) | ![Inputs widget settings: stays, opacity, locked, pedals, steering, clutch](docs/screenshots/widget-settings.jpg) |
 
 ## Install
 
