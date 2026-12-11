@@ -1,0 +1,23 @@
+{
+  "id": "example.clock",
+  "name": "Clock (example)",
+  "version": "1.0",
+  "author": "PVRBetterOverlay",
+  "description": "A digital clock; shows how to write a plugin in Python",
+  "protocol": 1,
+  "run": {
+    "exe": "pythonw.exe",
+    "args": ["clock.py"]
+  },
+  "widgets": [
+    {
+      "id": "clock",
+      "name": "Clock",
+      "description": "The time, as a seven-segment display",
+      "width": 480,
+      "height": 160,
+      "widthMeters": 0.16,
+      "onlyWhileDriving": false
+    }
+  ]
+}

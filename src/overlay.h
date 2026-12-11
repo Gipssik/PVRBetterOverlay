@@ -27,6 +27,8 @@
 #include "settings.h"
 #include "settingspanel.h"
 #include "updater.h"
+#include "widgets/widgethost.h"
+#include "widgets/widgetspanel.h"
 
 namespace pd {
 
@@ -82,7 +84,7 @@ private:
     void buildPointerVisuals(std::vector<Ribbon>& ribbons, std::vector<Dot>& dots, std::vector<MeshDraw>& meshes) const;
     void pulse(int hand);
 
-    enum class Sheet { None, Games, Settings };
+    enum class Sheet { None, Games, Settings, Widgets };
 
     // Layout (normal vs theater)
     LayoutParams effectiveLayout() const;
@@ -123,6 +125,15 @@ private:
     void onNameKey(uint16_t vk);
     void createProfileFromName();
     void chooseProfile(int index);
+
+    // Widgets
+    bool arranging() const;
+    void updateGameExe();
+    void setWidgetsView(WidgetsView view);
+    void activateWidgets(const WidgetsHit& hit);
+    void createPresetFromName();
+    WidgetsPanel::State widgetsState() const;
+    void pushWidgetLayers(std::vector<const pvrLayerHeader*>& layerPtrs, size_t reserved, const pvrPosef& head, double now);
 
     pvrEnvHandle m_env = nullptr;
     pvrSessionHandle m_session = nullptr;
@@ -198,7 +209,30 @@ private:
     bool m_newNameError = false;
     bool m_captureCaps = false;
     bool m_keyboardForName = false;  // the keyboard was opened for the name (close it after)
+    bool m_nameForPreset = false;    // the name being typed is a widget preset's (else a profile's)
     std::wstring m_gameSettingsId, m_gameSettingsName;
+
+    // Widgets over games, and the Widgets sheet that arranges them.
+    widgets::WidgetHost m_widgets;
+    bool m_widgetsOk = false;
+    WidgetsPanel m_widgetsPanel;
+    bool m_widgetsPanelOk = false;
+    WidgetsTab m_widgetsTab = WidgetsTab::Widgets;
+    WidgetsView m_widgetsView = WidgetsView::List;
+    WidgetsHit m_widgetsPressed;
+    size_t m_widgetPage = 0;  // entry shown on the widget page
+    float m_widgetsScroll = 0;
+    int m_deletePreset = -1, m_removePlugin = -1;
+    std::vector<std::wstring> m_importPaths;
+    std::wstring m_widgetsMessage;
+    bool m_widgetsMessageError = false;
+    std::vector<widgets::WidgetLayer> m_widgetLayers;
+    std::vector<pvrLayerQuad> m_widgetQuads;
+    EyeLayer m_widgetLayer;  // widgets past the layer limit, drawn into one eye buffer
+    pvrLayerEyeFov m_widgetEyeLayer{};
+    bool m_widgetLayerOk = false, m_widgetLayerTried = false;
+    uint32_t m_gameExePid = 0;
+    std::wstring m_gameExe;  // lower-case exe name of the game in front
 
     // Virtual keyboard below the toolbar.
     KeyboardPanel m_keyboardPanel;

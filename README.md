@@ -34,6 +34,13 @@ like the original, draws it over games and sends the home button to it.
 - **Settings in the headset**: screen size and distance, headset volume, Windows audio output / input.
 - **FPS counter**: frame rate and frame time in a corner of the view (you pick which one and the size), over
   games too; green at the headset's refresh rate, yellow around half (Smart Smoothing, marked "SS"), red below.
+- **Sim racing widgets over your game**: delta, lap times, relative, standings, fuel / energy, tyres,
+  inputs, gear & revs, a proximity radar and damage for Le Mans Ultimate, ported from
+  [TinyPedal](https://github.com/TinyPedal/TinyPedal). Grab them with the laser to place them in the cockpit
+  or pin them to your view, resize them by a corner; four themes (Minimal, Broadcast, Instrument, Float);
+  presets that switch with the game.
+- **Plugins**: other programs can add widgets (any language; they draw into shared memory). Import them
+  from Downloads, switch them on and off in the headset. See [docs/plugins.md](docs/plugins.md).
 - **Calibrate**: Pimax's room setup and quick floor calibration.
 - **Environment**: calm "above the clouds" scenery while no game is running.
 - **Screen off when idle**: the headset display turns off after Pimax's timeout (2 min by default)
@@ -107,7 +114,7 @@ to it (the laser dims); the controller takes over again when you turn it more th
 The screens come back automatically when a game exits.
 
 **Toolbar** (below the screens): **Games** · **Theater** · **Passthrough** · **Keyboard** | **Screenshot** ·
-**Record** | **Calibrate** · **Settings**, and a clock.
+**Record** | **Calibrate** · **Widgets** · **Settings**, and a clock.
 
 - **Games** slides up the library: point + trigger on a cover launches it, the stick scrolls.
 - **Theater**: only the primary screen, bigger and farther away (its own size and distance).
@@ -131,6 +138,13 @@ The screens come back automatically when a game exits.
 - **Screenshot**: right-eye PNG to `Pictures\PVRBetterOverlay`. **Record**: MP4 to `Videos\PVRBetterOverlay`.
 - **Calibrate**: opens Pimax's room setup (PVRGuardian). Its first screen has **Quick mode** (stand / sit,
   area size, touch the floor) and Custom mode.
+- **Widgets** shows the widgets in place of the screens so you can arrange them: point at one and hold the
+  trigger to move it; while holding, the stick changes its size (up / down) and distance (left / right).
+  Drag a corner to resize it; **Reset size** on a resized widget puts the default size back.
+  Its tabs switch widgets on and off and set each one up (cockpit or head, opacity, lock, options), manage
+  presets (look, gaze dimming, the game a preset is for) and plugins (on / off, import, remove). Widgets
+  show over games while the overlay is hidden; racing ones only while you're on track. Details in
+  [docs/plugins.md](docs/plugins.md).
 - **Settings**:
   - *Display*: size and distance sliders (theater has its own), curved / flat, environment, recenter,
     room setup.
@@ -177,6 +191,9 @@ log is `overlay.log` in the same folder; please attach it to bug reports.
 | `audio_restore_*` | — | the Windows audio defaults to restore (only present after a change from the overlay) |
 | `update_check` | 1 | check GitHub for new releases in the background |
 | `update_skipped` | — | the release version "Skip this version" was pressed for |
+
+Widget presets, plugins and racing data (best laps, fuel per lap) are in the same folder, under
+`widgets`, `plugins` and `sim`; see [docs/plugins.md](docs/plugins.md#files).
 
 The screen-off timeout is Pimax's own setting (`screen_off_timeout_second` in
 `%LOCALAPPDATA%\Pimax\runtime\profile.json`, 0 disables it).
@@ -225,6 +242,9 @@ build\Release\pi_overlay.exe --test-capture <dir>          # BMP per monitor + l
 build\Release\pi_overlay.exe --probe                       # connect to the runtime, log what it reports
 build\Release\pi_overlay.exe --preview-environment <dir>   # render the environment to env_*.bmp
 build\Release\pi_overlay.exe --preview-panel <dir>         # render the toolbar and sheets to *.bmp
+build\Release\pi_overlay.exe --preview-widgets <dir>       # every widget with demo data, per look: widgets_*.bmp
+build\Release\pi_overlay.exe --test-plugin <folder> <dir>  # run a plugin, save a frame of each widget
+build\Release\pi_overlay.exe --install-plugin <zip|folder> # install a plugin (switched off)
 build\Release\pi_overlay.exe --games <file>                # Pimax's game library and EVO profiles (changes nothing)
 build\Release\pi_overlay.exe --service-probe <file>        # raw Pimax service values the settings use (read-only)
 build\Release\pi_overlay.exe --quality-test <file>         # live EVO profile round trip with a throwaway profile
@@ -239,12 +259,15 @@ above were taken): write commands, one per line, to `%LOCALAPPDATA%\PVRBetterOve
 ```
 awake on            keep the display from turning off     controllers off    hide controllers and lasers
 recenter full       face the screens squarely             layout 1.7 1.45    primary width / distance (saved)
-sheet games         games | settings | none               tab headset        display | headset | quality | audio | updates | tips
+sheet games         games | settings | widgets | none     tab headset        display | headset | quality | audio | updates | tips
 quality-view new    main | profiles | new                 game-settings 3    a game's settings page (tile index)
 theater on          on | off                              show on            on | off
 screenshot          right-eye PNG                         record-test        silent 5 s recording
 passthrough         toggle                                keyboard on        on | off
 update-check        check GitHub now                      volume [0-100|mute|unmute]   headset volume (logged)
+widgets-tab presets widgets | presets | plugins           widget-page 2      a widget's page (row index)
+widget radar on     a widget on / off (id or plugin/id)   widget-style float minimal | broadcast | instrument | float
+preset Default      switch widget preset                  preset-new         name a new preset
 ```
 
 ## How it works
@@ -263,6 +286,15 @@ when the headset is put on, so the overlay force-toggles it.
 Controllers use the real Crystal controller models from Pimax's SteamVR driver
 (`SteamVRSupport\drivers\aapvr\resources\rendermodels`), placed like OpenXR games place them: the model's
 `openxr_aim` point is aligned with PimaxXR's Crystal aim pose (hand pose, 5° down, 3 cm up, 6 cm forward).
+
+**Widgets** are quad layers too, one per widget (head-locked ones with `pvrLayerFlag_HeadLocked`), drawn
+with Direct2D only when their data changes. The runtime takes 16 layers per client; widgets past that
+share one eye-buffer layer. Racing data comes from Le Mans Ultimate's built-in shared memory (`LMU_Data`,
+read-only, about 100 times a second; the radar takes every car's position from telemetry and moves it on
+along its velocity between samples), with the struct layout and the relative / radar math from
+[TinyPedal](https://github.com/TinyPedal/TinyPedal)'s `pyLMUSharedMemory`. External plugins run in a job
+object and hand over frames through named shared memory with a sequence counter
+([docs/plugins.md](docs/plugins.md)).
 
 ### Built on Pimax's own tools
 
@@ -340,6 +372,9 @@ Controllers use the real Crystal controller models from Pimax's SteamVR driver
 
 ## License
 
-[GPL-3.0](LICENSE). The PVR SDK headers in `external/PVR` are a third-party submodule under their own
+[GPL-3.0](LICENSE). The racing widgets and Le Mans Ultimate telemetry are ported from
+[TinyPedal](https://github.com/TinyPedal/TinyPedal) (GPL-3.0) and its pyLMUSharedMemory module (MIT). The
+plugin SDK header (`sdk/include/pvrbo_plugin.h`) and the example plugin are public domain, so plugins can
+use any license. The PVR SDK headers in `external/PVR` are a third-party submodule under their own
 terms. "Pimax", "Pimax Play" and "Crystal Light" are trademarks of Pimax; this project only works
 alongside their software and doesn't ship any of it.

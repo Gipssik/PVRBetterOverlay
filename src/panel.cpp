@@ -8,13 +8,13 @@
 namespace pd {
 
 namespace {
-// Layout in canvas pixels: eight 170x170 buttons in three groups, status on the right.
+// Layout in canvas pixels: nine 170x170 buttons in three groups, status on the right.
 constexpr float kTop = 25, kBottom = 195, kButtonW = 170;
 constexpr float kGamesX = 30, kTheaterX = 215, kPassthroughX = 400, kKeyboardX = 585;
 constexpr float kScreenshotX = 790, kRecordX = 975;
-constexpr float kCalibrateX = 1180, kSettingsX = 1365;
+constexpr float kCalibrateX = 1180, kWidgetsX = 1365, kSettingsX = 1550;
 constexpr float kSeparators[] = {(kKeyboardX + kButtonW + kScreenshotX) / 2, (kRecordX + kButtonW + kCalibrateX) / 2};
-constexpr D2D1_RECT_F kClockRect{1560, 40, 1900, 180};
+constexpr D2D1_RECT_F kClockRect{1745, 40, 2085, 180};
 
 // Segoe Fluent Icons code points.
 constexpr const wchar_t* kIconGames = L"";
@@ -23,6 +23,7 @@ constexpr const wchar_t* kIconPassthrough = L"";
 constexpr const wchar_t* kIconKeyboard = L"";  // KeyboardClassic
 constexpr const wchar_t* kIconScreenshot = L"";
 constexpr const wchar_t* kIconCalibrate = L"";  // Location
+constexpr const wchar_t* kIconWidgets = L"\uF0E2";  // GridView
 constexpr const wchar_t* kIconSettings = L"";
 
 const D2D1_COLOR_F kBackground{0.07f, 0.08f, 0.11f, 0.88f};
@@ -42,7 +43,7 @@ constexpr ButtonSpot kButtons[] = {
     {PanelElement::Games, kGamesX},       {PanelElement::Theater, kTheaterX}, {PanelElement::Passthrough, kPassthroughX},
     {PanelElement::Keyboard, kKeyboardX},
     {PanelElement::Screenshot, kScreenshotX}, {PanelElement::Record, kRecordX}, {PanelElement::Calibrate, kCalibrateX},
-    {PanelElement::Settings, kSettingsX},
+    {PanelElement::Widgets, kWidgetsX},     {PanelElement::Settings, kSettingsX},
 };
 
 D2D1_RECT_F buttonRect(PanelElement e) {
@@ -166,6 +167,7 @@ void Panel::draw(const State& s) {
     drawButton(PanelElement::Screenshot, s, kIconScreenshot, shotLabel, s.shot == ShotUiState::Busy);
     drawRecordButton(s);
     drawButton(PanelElement::Calibrate, s, kIconCalibrate, L"Calibrate", false);
+    drawButton(PanelElement::Widgets, s, kIconWidgets, L"Widgets", s.widgetsOpen);
     drawButton(PanelElement::Settings, s, kIconSettings, L"Settings", s.settingsOpen);
     if (s.updateBadge) {
         // A new version is waiting in Settings > Updates.

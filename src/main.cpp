@@ -54,6 +54,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (mode == L"--probe") return pd::runProbe();
         if (mode == L"--preview-environment") return pd::runEnvironmentPreview(arg);
         if (mode == L"--preview-panel") return pd::runPanelPreview(arg);
+        if (mode == L"--preview-widgets") return pd::runWidgetPreview(arg);
+        if (mode == L"--test-plugin") return pd::runPluginTest(arg, arg2);
+        if (mode == L"--install-plugin") return pd::runInstallPlugin(arg);
         if (mode == L"--preview-controllers") return pd::runControllerPreview(arg);
         if (mode == L"--crop-eye") return pd::cropRightEye(arg, arg2) ? 0 : 1;
         if (mode == L"--games") return pd::runGamesList(arg);

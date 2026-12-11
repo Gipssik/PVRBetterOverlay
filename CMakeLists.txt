@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(PVRBetterOverlay VERSION 0.3.0 LANGUAGES CXX RC)
+project(PVRBetterOverlay VERSION 0.4.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,7 +11,7 @@ set(PD_COMMON_OPTS /W4 /permissive- /EHsc /utf-8 /Zc:__cplusplus /external:W0)
 
 # Pure math/layout code, no Windows or PVR dependencies, so it can be unit tested.
 add_library(overlay_core STATIC src/layout.cpp src/idle.cpp src/updatecore.cpp src/keyboardlayout.cpp src/pimaxconfig.cpp
-    src/fpsmeter.cpp)
+    src/fpsmeter.cpp src/sim/lmuconvert.cpp src/sim/simcalc.cpp src/sim/trackers.cpp src/sim/simdemo.cpp)
 target_include_directories(overlay_core PUBLIC src)
 target_compile_options(overlay_core PRIVATE ${PD_COMMON_OPTS})
 
@@ -39,11 +39,20 @@ add_executable(overlay WIN32
     src/diagnostics.cpp
     src/texutil.cpp
     src/updater.cpp
+    src/sim/simsource.cpp src/sim/lmurest.cpp
+    src/widgets/canvas.cpp
+    src/widgets/racing.cpp
+    src/widgets/widgetpreview.cpp
+    src/widgets/presets.cpp
+    src/widgets/pluginhost.cpp
+    src/widgets/widgethost.cpp
+    src/widgets/widgetspanel.cpp
     src/version.rc)
 # pi_server.exe launches "<Runtime>\pi_overlay.exe" and the PVR client treats that process as the overlay,
 # so the binary has to carry that name.
 set_target_properties(overlay PROPERTIES OUTPUT_NAME pi_overlay)
 target_include_directories(overlay SYSTEM PRIVATE external/PVR)
+target_include_directories(overlay PRIVATE sdk/include)
 target_compile_definitions(overlay PRIVATE ${PD_COMMON_DEFS} PD_VERSION="${PROJECT_VERSION}"
     PD_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} PD_VERSION_MINOR=${PROJECT_VERSION_MINOR} PD_VERSION_PATCH=${PROJECT_VERSION_PATCH})
 # C4505: PVR_API.h defines every API function as static inline.
@@ -71,3 +80,16 @@ add_executable(fpsmeter_test tests/fpsmeter_test.cpp)
 target_link_libraries(fpsmeter_test PRIVATE overlay_core)
 target_compile_options(fpsmeter_test PRIVATE ${PD_COMMON_OPTS})
 add_test(NAME fpsmeter_test COMMAND fpsmeter_test)
+add_executable(sim_test tests/sim_test.cpp)
+target_link_libraries(sim_test PRIVATE overlay_core)
+target_compile_options(sim_test PRIVATE ${PD_COMMON_OPTS})
+add_test(NAME sim_test COMMAND sim_test)
+
+# Presets and the plugin host (WinRT JSON, shared memory): Windows-only like the overlay.
+add_executable(widgets_test tests/widgets_test.cpp src/widgets/presets.cpp src/widgets/pluginhost.cpp src/sim/lmurest.cpp src/log.cpp)
+target_include_directories(widgets_test SYSTEM PRIVATE external/PVR)
+target_include_directories(widgets_test PRIVATE sdk/include)
+target_compile_definitions(widgets_test PRIVATE ${PD_COMMON_DEFS})
+target_compile_options(widgets_test PRIVATE ${PD_COMMON_OPTS} /wd4505)
+target_link_libraries(widgets_test PRIVATE overlay_core windowsapp shell32 ole32 winhttp)
+add_test(NAME widgets_test COMMAND widgets_test)

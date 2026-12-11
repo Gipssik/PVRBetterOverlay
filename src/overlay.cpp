@@ -74,6 +74,9 @@ Overlay::~Overlay() {
     m_settingsPanel.shutdown();
     m_keyboardPanel.shutdown();
     m_fpsHud.shutdown();
+    m_widgetsPanel.shutdown();
+    m_widgets.shutdown();
+    m_widgetLayer.shutdown();
     destroyScreens();
     if (m_session) pvr_destroySession(m_session);
     if (m_env) pvr_shutdown(m_env);
@@ -124,6 +127,8 @@ bool Overlay::initialize() {
         m_settingsPanelOk = m_settingsPanel.initialize(m_session, m_device.get(), m_context.get());
         m_keyboardPanelOk = m_keyboardPanel.initialize(m_session, m_device.get(), m_context.get());
         m_fpsHudOk = m_fpsHud.initialize(m_session, m_device.get(), m_context.get());
+        m_widgetsPanelOk = m_widgetsPanel.initialize(m_session, m_device.get(), m_context.get());
+        m_widgetsOk = m_widgets.initialize(m_session, m_device.get(), m_context.get());
     } catch (const winrt::hresult_error& e) {
         LOG("panel init failed 0x%08lx", static_cast<unsigned long>(e.code()));
     }
@@ -380,7 +385,7 @@ void Overlay::togglePassthrough() {
 // hidden but no game is running, so our environment (or the passthrough view) replaces Pimax's space
 // background, and whenever the FPS counter is on.
 bool Overlay::wantComposited() const {
-    return m_visible || wantEnvironment() || wantPassthroughLayer() || wantFpsHud();
+    return m_visible || wantEnvironment() || wantPassthroughLayer() || wantFpsHud() || (m_widgetsOk && m_widgets.wantComposited());
 }
 
 // The FPS counter keeps the overlay composited over games, with only this small head-locked layer.
@@ -676,7 +681,9 @@ PanelTarget Overlay::placePanel(const PanelTarget& ideal, float dt) {
 PanelTarget Overlay::computeSheetTarget(const PanelTarget& toolbar) const {
     PanelTarget p;
     p.id = kSheetId;
-    const bool ok = m_sheetShown == Sheet::Games ? m_gamesPanelOk : m_settingsPanelOk;
+    const bool ok = m_sheetShown == Sheet::Games      ? m_gamesPanelOk
+                    : m_sheetShown == Sheet::Widgets ? m_widgetsPanelOk
+                                                     : m_settingsPanelOk;
     p.enabled = ok && m_sheetShown != Sheet::None && m_sheetAnim > 0.01f;
     if (!p.enabled) return p;
 
@@ -730,14 +737,22 @@ void Overlay::setKeyboardOpen(bool open) {
 void Overlay::openSheet(Sheet sheet) {
     if (m_sheet == sheet) return;
     m_sheet = sheet;
-    LOG("sheet: %s", sheet == Sheet::Games ? "games" : sheet == Sheet::Settings ? "settings" : "closed");
+    LOG("sheet: %s", sheet == Sheet::Games      ? "games"
+                     : sheet == Sheet::Settings ? "settings"
+                     : sheet == Sheet::Widgets  ? "widgets"
+                                                : "closed");
     setQualityView(QualityView::Main);  // a half-typed profile name doesn't survive closing
+    setWidgetsView(WidgetsView::List);
+    m_deletePreset = m_removePlugin = -1;
     if (sheet == Sheet::None) return;
     // Switching straight from one sheet to the other swaps the content in place.
     m_sheetShown = sheet;
     m_sheetHand = -1;
     m_sheetPressed = {};
-    if (sheet == Sheet::Games) {
+    if (sheet == Sheet::Widgets) {
+        m_widgetsScroll = 0;
+        m_widgetsMessage.clear();
+    } else if (sheet == Sheet::Games) {
         // Refresh on open so newly installed games show up; the list from last time shows meanwhile.
         m_games.refresh();
         m_gamesScroll = 0;
@@ -778,6 +793,7 @@ void Overlay::setQualityView(QualityView view) {
         m_profileScroll = 0;
         m_quality.refresh();
     } else if (view == QualityView::NewProfile) {
+        m_nameForPreset = false;
         m_newName.clear();
         m_newNameNote = L"Type the name on the virtual keyboard. Enter creates the profile, Esc cancels.";
         m_newNameError = false;
@@ -799,8 +815,14 @@ void Overlay::onNameKey(uint16_t vk) {
             }
             m_newNameError = false;
             return;
-        case VK_RETURN: createProfileFromName(); return;
-        case VK_ESCAPE: setQualityView(QualityView::Main); return;
+        case VK_RETURN:
+            if (m_nameForPreset) createPresetFromName();
+            else createProfileFromName();
+            return;
+        case VK_ESCAPE:
+            if (m_nameForPreset) setWidgetsView(WidgetsView::List);
+            else setQualityView(QualityView::Main);
+            return;
         case VK_CAPITAL: m_captureCaps = !m_captureCaps; return;
         case VK_TAB:
         case VK_LSHIFT:
@@ -874,6 +896,303 @@ void Overlay::openGameSettings(size_t index) {
     openSheet(Sheet::Settings);
 }
 
+// ---- Widgets ---------------------------------------------------------------------------------------------
+
+bool Overlay::arranging() const { return m_widgetsOk && m_visible && m_sheet == Sheet::Widgets; }
+
+void Overlay::updateGameExe() {
+    if (m_otherAppPid == m_gameExePid) return;
+    m_gameExePid = m_otherAppPid;
+    m_gameExe.clear();
+    if (!m_otherAppPid) return;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, m_otherAppPid);
+    if (!process) return;
+    wchar_t path[MAX_PATH] = {};
+    DWORD size = MAX_PATH;
+    if (QueryFullProcessImageNameW(process, 0, path, &size)) {
+        std::wstring exe(path, size);
+        exe = exe.substr(exe.find_last_of(L"\\/") + 1);
+        for (auto& c : exe) c = static_cast<wchar_t>(towlower(c));
+        m_gameExe = exe;
+        LOG("game in front: %ls (pid %u)", m_gameExe.c_str(), m_otherAppPid);
+    }
+    CloseHandle(process);
+}
+
+void Overlay::pushWidgetLayers(std::vector<const pvrLayerHeader*>& layerPtrs, size_t reserved, const pvrPosef& head,
+                               double now) {
+    m_widgetLayers.clear();
+    m_widgetQuads.clear();
+    if (!m_widgetsOk) return;
+    m_widgets.layers(m_widgetLayers);
+    if (m_widgetLayers.empty()) return;
+    const size_t used = layerPtrs.size() + reserved;
+    const size_t room = used < pvrMaxLayerCount ? pvrMaxLayerCount - used : 0;
+    size_t asQuads = m_widgetLayers.size();
+    // While recording or taking a screenshot all of them go into one eye-buffer layer: Pimax's capture
+    // misplaces quad layers (as with the screens in record mode). Otherwise only those past the runtime's
+    // layer limit share it.
+    if (asQuads > room || m_recordMode) {
+        if (!m_widgetLayerTried) {
+            m_widgetLayerTried = true;
+            m_widgetLayerOk =
+                m_widgetLayer.initialize(m_env, m_session, m_device.get(), m_context.get(), kContentLayerDensity, "widgets");
+            LOG("widgets: eye-buffer layer %s", m_widgetLayerOk ? "ready" : "unavailable");
+        }
+        if (m_recordMode && m_widgetLayerOk && room > 0) {
+            asQuads = 0;
+        } else if (asQuads > room) {
+            asQuads = m_widgetLayerOk && room > 0 ? room - 1 : room;
+        }
+    }
+    m_widgetQuads.reserve(pvrMaxLayerCount);  // layerPtrs points into it
+    for (size_t i = 0; i < asQuads; ++i) {
+        const auto& w = m_widgetLayers[i];
+        pvrLayerQuad q{};
+        q.Header.Type = pvrLayerType_Quad;
+        q.Header.Flags = w.headLocked ? pvrLayerFlag_HeadLocked : 0;
+        q.ColorTexture = w.chain;
+        q.Viewport = {0, 0, w.width, w.height};
+        q.QuadPoseCenter = toPvr(w.pose);
+        q.QuadSize = {w.widthM, w.heightM};
+        m_widgetQuads.push_back(q);
+    }
+    for (const auto& q : m_widgetQuads) layerPtrs.push_back(&q.Header);
+    if (asQuads < m_widgetLayers.size() && m_widgetLayerOk && room > 0) {
+        std::vector<TexturedQuad> rest;
+        for (size_t i = asQuads; i < m_widgetLayers.size(); ++i) {
+            const auto& w = m_widgetLayers[i];
+            rest.push_back({w.worldPose, w.widthM, w.heightM, w.srv});
+        }
+        if (m_widgetLayer.renderTexturedQuads(head, now, rest, m_widgetEyeLayer)) layerPtrs.push_back(&m_widgetEyeLayer.Header);
+    }
+}
+
+void Overlay::setWidgetsView(WidgetsView view) {
+    if (view == m_widgetsView) return;
+    if (m_widgetsView == WidgetsView::NewPreset) {
+        m_keys.setCapture(nullptr);
+        if (m_keyboardForName) setKeyboardOpen(false);
+        m_keyboardForName = false;
+    }
+    m_widgetsView = view;
+    m_widgetsScroll = 0;
+    m_deletePreset = m_removePlugin = -1;
+    if (view == WidgetsView::NewPreset) {
+        m_nameForPreset = true;
+        m_newName.clear();
+        m_newNameNote = L"Type the name on the virtual keyboard. Enter creates the preset, Esc cancels.";
+        m_newNameError = false;
+        m_captureCaps = false;
+        m_keyboardForName = !m_keyboardOpen;
+        setKeyboardOpen(true);
+        m_keys.setCapture([this](uint16_t vk) { onNameKey(vk); });
+    } else if (view == WidgetsView::Import) {
+        m_importPaths = widgets::PluginHost::importCandidates();
+        m_widgetsMessage.clear();
+    }
+}
+
+void Overlay::createPresetFromName() {
+    const std::wstring error = m_widgets.createPreset(m_newName);
+    if (!error.empty()) {
+        m_newNameNote = error;
+        m_newNameError = true;
+        return;
+    }
+    setWidgetsView(WidgetsView::List);
+}
+
+void Overlay::activateWidgets(const WidgetsHit& hit) {
+    const auto rows = m_widgets.visibleEntries();
+    const auto pickRow = [&](int i) -> int { return i >= 0 && i < static_cast<int>(rows.size()) ? static_cast<int>(rows[i]) : -1; };
+    const auto& preset = m_widgets.preset();
+    const auto& names = m_widgets.presetNames();
+    const bool pageValid = m_widgetPage < m_widgets.count();
+    switch (hit.control) {
+        case WidgetsControl::TabWidgets:
+        case WidgetsControl::TabPresets:
+        case WidgetsControl::TabPlugins:
+            m_widgetsTab = hit.control == WidgetsControl::TabWidgets   ? WidgetsTab::Widgets
+                           : hit.control == WidgetsControl::TabPresets ? WidgetsTab::Presets
+                                                                       : WidgetsTab::Plugins;
+            setWidgetsView(WidgetsView::List);
+            m_widgetsScroll = 0;
+            m_deletePreset = m_removePlugin = -1;
+            m_widgetsMessage.clear();
+            break;
+        case WidgetsControl::Close: openSheet(Sheet::None); break;
+        case WidgetsControl::Back: setWidgetsView(WidgetsView::List); break;
+        case WidgetsControl::WidgetToggle:
+            if (const int e = pickRow(hit.index); e >= 0) m_widgets.setEnabled(e, !m_widgets.placement(e).enabled);
+            break;
+        case WidgetsControl::WidgetOpen:
+            if (const int e = pickRow(hit.index); e >= 0) {
+                m_widgetPage = static_cast<size_t>(e);
+                setWidgetsView(WidgetsView::Widget);
+            }
+            break;
+        case WidgetsControl::Anchor:
+            if (pageValid) m_widgets.setAnchor(m_widgetPage, hit.index == 1 ? widgets::Anchor::Head : widgets::Anchor::World);
+            break;
+        case WidgetsControl::Opacity:
+            if (pageValid) m_widgets.setOpacity(m_widgetPage, hit.index);
+            break;
+        case WidgetsControl::Locked:
+            if (pageValid) m_widgets.setLocked(m_widgetPage, !m_widgets.placement(m_widgetPage).locked);
+            break;
+        case WidgetsControl::Option:
+            if (pageValid) m_widgets.setOption(m_widgetPage, static_cast<size_t>(hit.index / 16), hit.index % 16);
+            break;
+        case WidgetsControl::ResetPlace:
+            if (pageValid) m_widgets.resetPlacement(m_widgetPage);
+            break;
+        case WidgetsControl::Style: m_widgets.setStyle(static_cast<widgets::Style>(std::clamp(hit.index, 0, widgets::kStyleCount - 1))); break;
+        case WidgetsControl::GazeDim: m_widgets.setGazeDim(!preset.gazeDim); break;
+        case WidgetsControl::GameLink:
+            if (!m_gameExe.empty()) {
+                m_widgets.linkGame(m_gameExe, preset.game != m_gameExe);
+            } else if (!preset.game.empty()) {
+                m_widgets.linkGame(preset.game, false);
+            }
+            break;
+        case WidgetsControl::PresetItem:
+            if (hit.index >= 0 && hit.index < static_cast<int>(names.size())) m_widgets.activatePreset(names[hit.index]);
+            m_deletePreset = -1;
+            break;
+        case WidgetsControl::PresetDelete: m_deletePreset = hit.index; break;
+        case WidgetsControl::PresetNew: setWidgetsView(WidgetsView::NewPreset); break;
+        case WidgetsControl::Confirm:
+            if (m_widgetsTab == WidgetsTab::Presets && m_deletePreset >= 0 && m_deletePreset < static_cast<int>(names.size())) {
+                const std::wstring name = names[m_deletePreset];
+                m_widgets.deletePreset(name);
+            } else if (m_widgetsTab == WidgetsTab::Plugins && m_removePlugin >= 0) {
+                const auto plugins = m_widgets.pluginRows();
+                if (m_removePlugin < static_cast<int>(plugins.size()) && !plugins[m_removePlugin].builtin) {
+                    bool ok = false;
+                    m_widgetsMessage = m_widgets.removePlugin(plugins[m_removePlugin].id, ok);
+                    m_widgetsMessageError = !ok;
+                }
+            }
+            m_deletePreset = m_removePlugin = -1;
+            break;
+        case WidgetsControl::Cancel: m_deletePreset = m_removePlugin = -1; break;
+        case WidgetsControl::NameCreate: createPresetFromName(); break;
+        case WidgetsControl::NameCancel: setWidgetsView(WidgetsView::List); break;
+        case WidgetsControl::PluginToggle: {
+            const auto plugins = m_widgets.pluginRows();
+            if (hit.index >= 0 && hit.index < static_cast<int>(plugins.size())) {
+                m_widgets.setPluginEnabled(plugins[hit.index].id, !plugins[hit.index].enabled);
+            }
+            break;
+        }
+        case WidgetsControl::PluginRemove: m_removePlugin = hit.index; break;
+        case WidgetsControl::Import: setWidgetsView(WidgetsView::Import); break;
+        case WidgetsControl::Rescan: {
+            m_widgets.rescanPlugins();
+            const size_t n = m_widgets.pluginRows().size() - 1;
+            m_widgetsMessage = n == 0 ? L"No plugins installed." : n == 1 ? L"1 plugin installed." : std::to_wstring(n) + L" plugins installed.";
+            m_widgetsMessageError = false;
+            break;
+        }
+        case WidgetsControl::ImportItem:
+            if (hit.index >= 0 && hit.index < static_cast<int>(m_importPaths.size())) {
+                bool ok = false;
+                m_widgetsMessage = m_widgets.installPlugin(m_importPaths[hit.index], ok);
+                m_widgetsMessageError = !ok;
+                if (ok) {
+                    m_widgetsTab = WidgetsTab::Plugins;
+                    const std::wstring message = m_widgetsMessage;
+                    setWidgetsView(WidgetsView::List);
+                    m_widgetsMessage = message;
+                }
+            }
+            break;
+        case WidgetsControl::None: break;
+    }
+}
+
+WidgetsPanel::State Overlay::widgetsState() const {
+    WidgetsPanel::State s;
+    s.tab = m_widgetsTab;
+    s.view = m_widgetsView;
+    s.scroll = m_widgetsScroll;
+    s.message = m_widgetsMessage;
+    s.messageError = m_widgetsMessageError;
+    if (!m_widgetsOk) return s;
+
+    for (const size_t i : m_widgets.visibleEntries()) {
+        const auto& p = m_widgets.placement(i);
+        WidgetsPanel::Row row;
+        row.name = m_widgets.info(i).name;
+        row.on = p.enabled;
+        if (m_widgets.entry(i).pluginId != widgets::kBuiltinPluginId) row.detail = m_widgets.pluginName(i) + L" · ";
+        row.detail += p.anchor == widgets::Anchor::Head ? L"With your head" : L"In the cockpit";
+        if (p.locked) row.detail += L" · locked";
+        s.widgets.push_back(row);
+    }
+    if (m_widgetsView == WidgetsView::Widget && m_widgetPage < m_widgets.count()) {
+        const auto& info = m_widgets.info(m_widgetPage);
+        const auto& p = m_widgets.placement(m_widgetPage);
+        s.widgetName = info.name;
+        s.widgetDescription = info.description;
+        s.anchor = p.anchor == widgets::Anchor::Head ? 1 : 0;
+        s.opacity = p.opacity;
+        s.locked = p.locked;
+        for (const auto& o : info.options) {
+            WidgetsPanel::Option opt;
+            opt.label = o.label;
+            opt.choices = o.choices;
+            opt.selected = o.defaultIndex;
+            if (const auto it = p.options.find(o.key); it != p.options.end() && it->second >= 0 &&
+                                                        it->second < static_cast<int>(o.choices.size())) {
+                opt.selected = it->second;
+            }
+            s.options.push_back(opt);
+        }
+    }
+
+    const auto& preset = m_widgets.preset();
+    s.style = static_cast<int>(preset.style);
+    s.gazeDim = preset.gazeDim;
+    s.gameName = m_gameExe;
+    s.linkedGame = preset.game;
+    s.gameLinked = m_gameExe.empty() ? !preset.game.empty() : preset.game == m_gameExe;
+    s.presets = m_widgets.presetNames();
+    for (size_t i = 0; i < s.presets.size(); ++i) {
+        if (s.presets[i] == preset.name) s.activePreset = static_cast<int>(i);
+    }
+    s.deletePreset = m_deletePreset;
+    s.newName = m_newName;
+    s.caret = GetTickCount64() % 1000 < 600;
+    s.newNameNote = m_newNameNote;
+    s.newNameError = m_newNameError;
+
+    for (const auto& r : m_widgets.pluginRows()) {
+        WidgetsPanel::PluginItem item;
+        item.name = r.name;
+        item.detail = r.detail.empty() ? r.description : r.detail + (r.description.empty() ? L"" : L" · " + r.description);
+        item.status = r.status;
+        item.on = r.enabled;
+        item.removable = !r.builtin;
+        item.failed = r.failed;
+        item.running = r.running;
+        s.plugins.push_back(item);
+    }
+    s.removePlugin = m_removePlugin;
+    for (const auto& path : m_importPaths) s.imports.push_back(path.substr(path.find_last_of(L"\\/") + 1));
+
+    // Hover last: hit testing needs the lists. The hand driving the cursor wins.
+    for (int pass = 0; pass < 2 && s.hover.control == WidgetsControl::None; ++pass) {
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.active == (pass == 0) && r.onPanel && r.panelId == kSheetId) s.hover = m_widgetsPanel.hitTest(r.panelU, r.panelV, s);
+        }
+    }
+    s.pressed = m_sheetHand >= 0 ? m_widgetsPressed : WidgetsHit{};
+    return s;
+}
+
 // ---- Actions ---------------------------------------------------------------------------------------------
 
 void Overlay::toggleRecording() {
@@ -933,6 +1252,14 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
             pulse(h);
         } else if (r.panelId == kSheetId && m_sheetHand < 0) {
             SettingsHit hit;
+            if (m_sheetShown == Sheet::Widgets) {
+                const WidgetsHit wh = m_widgetsPanel.hitTest(r.panelU, r.panelV, widgetsState());
+                if (wh.control == WidgetsControl::None) continue;
+                m_sheetHand = h;
+                m_widgetsPressed = wh;
+                pulse(h);
+                continue;
+            }
             if (m_sheetShown == Sheet::Games) {
                 const int tile = m_gamesPanel.hitTest(r.panelU, r.panelV, m_gamesScroll, m_gameList.size());
                 if (tile != GamesPanel::kNone) hit = {SettingsControl::None, tile};
@@ -966,6 +1293,7 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
                         openSheet(Sheet::None);
                         launchRoomSetup();
                         break;
+                    case PanelElement::Widgets: openSheet(m_sheet == Sheet::Widgets ? Sheet::None : Sheet::Widgets); break;
                     case PanelElement::Settings:
                         if (m_settingsTab == SettingsTab::Game) setSettingsTab(SettingsTab::Quality);
                         openSheet(m_sheet == Sheet::Settings ? Sheet::None : Sheet::Settings);
@@ -980,7 +1308,16 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
 
     if (m_sheetHand >= 0) {
         const HandRay& r = m_pointer.ray(m_sheetHand);
-        if (m_sheetShown == Sheet::Games) {
+        if (m_sheetShown == Sheet::Widgets) {
+            if (r.triggerReleased || !r.pressed) {
+                const WidgetsHit pressed = m_widgetsPressed;
+                const bool stillOn = r.onPanel && r.panelId == kSheetId &&
+                                     m_widgetsPanel.hitTest(r.panelU, r.panelV, widgetsState()) == pressed;
+                m_sheetHand = -1;
+                m_widgetsPressed = {};
+                if (stillOn) activateWidgets(pressed);
+            }
+        } else if (m_sheetShown == Sheet::Games) {
             // Games: tiles and Close fire on release.
             if (r.triggerReleased || !r.pressed) {
                 const int pressed = m_sheetPressed.index;
@@ -1065,6 +1402,18 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
             }
         }
         m_gamesScroll = std::clamp(m_gamesScroll + scroll, 0.0f, m_gamesPanel.maxScroll(m_gameList.size()));
+    }
+    // ...the Widgets sheet's lists...
+    if (sheet.enabled && m_sheetShown == Sheet::Widgets) {
+        float scroll = 0;
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.onPanel && r.panelId == kSheetId) {
+                const float y = input.JoyStick[h].y;
+                if (std::fabs(y) > 0.2f) scroll -= y * 1000.0f * dt;
+            }
+        }
+        if (scroll != 0) m_widgetsScroll = std::clamp(m_widgetsScroll + scroll, 0.0f, WidgetsPanel::maxScroll(widgetsState()));
     }
     // ...and the profile list.
     const bool settingsOpen = sheet.enabled && m_sheetShown == Sheet::Settings;
@@ -1324,6 +1673,7 @@ Panel::State Overlay::panelState() const {
         }
     }
     s.pressed = m_panelPressed;
+    s.widgetsOpen = m_sheet == Sheet::Widgets;
     s.gamesOpen = m_sheet == Sheet::Games;
     s.settingsOpen = m_sheet == Sheet::Settings;
     s.theaterOn = m_theater;
@@ -1714,7 +2064,34 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
     } else if (cmd == "controllers") {
         m_devHideControllers = !on;
     } else if (cmd == "sheet") {
-        openSheet(arg == "games" ? Sheet::Games : arg == "settings" ? Sheet::Settings : Sheet::None);
+        openSheet(arg == "games"      ? Sheet::Games
+                  : arg == "settings" ? Sheet::Settings
+                  : arg == "widgets"  ? Sheet::Widgets
+                                      : Sheet::None);
+    } else if (cmd == "widgets-tab") {
+        activateWidgets({arg == "presets"   ? WidgetsControl::TabPresets
+                         : arg == "plugins" ? WidgetsControl::TabPlugins
+                                            : WidgetsControl::TabWidgets});
+    } else if (cmd == "widget-page") {
+        const int row = std::atoi(arg.c_str());
+        activateWidgets({WidgetsControl::WidgetOpen, row});
+    } else if (cmd == "preset") {
+        m_widgets.activatePreset(std::wstring(arg.begin(), arg.end()));
+    } else if (cmd == "preset-new") {
+        setWidgetsView(WidgetsView::NewPreset);
+    } else if (cmd == "widget") {
+        // widget <id or plugin/id> on|off
+        const std::string id = arg.substr(0, arg.find(' '));
+        const std::string state = arg.find(' ') == std::string::npos ? "" : arg.substr(arg.find(' ') + 1);
+        int e = m_widgets.find(id);
+        if (e < 0) e = m_widgets.find(std::string(widgets::kBuiltinPluginId) + "/" + id);
+        if (e >= 0) m_widgets.setEnabled(static_cast<size_t>(e), state == "on" || state == "1");
+        else LOG("dev command: no widget %s", id.c_str());
+    } else if (cmd == "widget-style") {
+        m_widgets.setStyle(arg == "float"        ? widgets::Style::Float
+                           : arg == "broadcast"  ? widgets::Style::Broadcast
+                           : arg == "instrument" ? widgets::Style::Instrument
+                                                 : widgets::Style::Minimal);
     } else if (cmd == "tab") {
         setSettingsTab(arg == "headset"   ? SettingsTab::Headset
                        : arg == "quality" ? SettingsTab::Quality
@@ -1867,6 +2244,7 @@ int Overlay::run() {
         logButtonChanges(input);
         handleSystemButton(input, tracking, now);
         watchVisibleApp(now);
+        updateGameExe();
         if ((wantComposited() ? 1 : 0) != m_publishedComposited) publishVisibility(false);
         if ((!m_anchorValid || m_needsMountRecenter) && (tracking.HeadPose.StatusFlags & pvrStatus_OrientationTracked)) {
             recenter(tracking.HeadPose.ThePose);
@@ -1930,6 +2308,23 @@ int Overlay::run() {
             m_capsOn = (GetKeyState(VK_CAPITAL) & 1) != 0;
         }
 
+        // Widgets: fades, data, redraws. Their layers go in below, between the screens and the panels.
+        const bool arrangingNow = arranging();
+        const Pose headPose = fromPvr(tracking.HeadPose.ThePose);
+        if (m_widgetsOk) {
+            widgets::WidgetHost::Frame wf;
+            wf.now = now;
+            wf.dt = dt;
+            wf.head = headPose;
+            wf.headValid = (tracking.HeadPose.StatusFlags & pvrStatus_OrientationTracked) != 0;
+            wf.overlayVisible = m_visible && m_anchorValid;
+            wf.arranging = arrangingNow;
+            wf.gameExe = m_gameExe;
+            wf.anchor = m_anchor;
+            wf.anchorValid = m_anchorValid;
+            m_widgets.update(wf);
+        }
+
         if (m_visible && m_anchorValid) {
             copyFreshFrames();
 
@@ -1944,7 +2339,7 @@ int Overlay::run() {
             const auto placements = computeLayout(rects, effectiveLayout());
 
             quads.reserve(shown.size());
-            for (size_t k = 0; k < shown.size(); ++k) {
+            for (size_t k = 0; k < shown.size() && !arrangingNow; ++k) {  // screens step aside while arranging widgets
                 const Screen& s = m_screens[shown[k]];
                 const Pose world = compose(m_anchor, placements[k].pose);
                 targets.push_back({world, placements[k].widthM, placements[k].heightM, s.info.rect});
@@ -1975,10 +2370,16 @@ int Overlay::run() {
             const PanelTarget toolbar = placePanel(computePanelTarget(placements, shown), dt);
             const PanelTarget sheet = computeSheetTarget(toolbar);
             const PanelTarget keyboard = computeKeyboardTarget(toolbar);
-            const std::vector<PanelTarget> uiTargets{toolbar, sheet, keyboard};
+            std::vector<PanelTarget> uiTargets{toolbar, sheet, keyboard};
+            if (arrangingNow) m_widgets.targets(uiTargets);
             const auto adjust =
                 m_pointer.update(tracking, input, targets, uiTargets, dt, [this](int hand) { pulse(hand); });
-            applyLayoutAdjust(adjust, dt, now);
+            if (arrangingNow) {
+                const HandRay rays[2] = {m_pointer.ray(0), m_pointer.ray(1)};
+                m_widgets.handleArranging(rays, input, headPose, dt, [this](int hand) { pulse(hand); });
+            } else {
+                applyLayoutAdjust(adjust, dt, now);
+            }
             updateUi(sheet, input, tracking.HeadPose.ThePose, dt, now);
             updateKeyboardInput(keyboard, input, now);
 
@@ -2004,8 +2405,13 @@ int Overlay::run() {
                 sheetReady = m_settingsPanel.update(settingsState());
                 sheetChain = m_settingsPanel.chain();
                 sheetSrv = m_settingsPanel.srv();
+            } else if (sheet.enabled && m_sheetShown == Sheet::Widgets) {
+                sheetReady = m_widgetsPanel.update(widgetsState());
+                sheetChain = m_widgetsPanel.chain();
+                sheetSrv = m_widgetsPanel.srv();
             }
             if (!recordMode) {
+                pushWidgetLayers(layerPtrs, 5, tracking.HeadPose.ThePose, now);  // + toolbar, sheet, keyboard, lasers, FPS
                 if (toolbarReady) pushQuad(panelQuad, m_panel.chain(), Panel::kWidth, Panel::kHeight, toolbar);
                 if (sheetReady) pushQuad(gamesQuad, sheetChain, GamesPanel::kWidth, GamesPanel::kHeight, sheet);
                 if (keyboardReady) {
@@ -2019,6 +2425,9 @@ int Overlay::run() {
                         contentQuads.push_back({targets[k].pose, targets[k].widthM, targets[k].heightM, srv.get()});
                     }
                 }
+                m_widgetLayers.clear();
+                if (m_widgetsOk) m_widgets.layers(m_widgetLayers);
+                for (const auto& w : m_widgetLayers) contentQuads.push_back({w.worldPose, w.widthM, w.heightM, w.srv});
                 // Panels are closer than the screens, so drawing them last keeps the order right.
                 if (toolbarReady) contentQuads.push_back({toolbar.pose, toolbar.widthM, toolbar.heightM, m_panel.srv()});
                 if (sheetReady) contentQuads.push_back({sheet.pose, sheet.widthM, sheet.heightM, sheetSrv});
@@ -2035,11 +2444,15 @@ int Overlay::run() {
             dots.clear();
             meshes.clear();
             buildPointerVisuals(ribbons, dots, meshes);
+            if (arrangingNow) m_widgets.outlines(ribbons);
             if (m_eyeLayerOk &&
                 m_eyeLayer.renderPrimitives(tracking.HeadPose.ThePose, now, ribbons, dots, meshes, pointerLayer)) {
                 layerPtrs.push_back(&pointerLayer.Header);
             }
         }
+
+        // Over a game (screens hidden): the widgets, under the FPS counter.
+        if (!(m_visible && m_anchorValid)) pushWidgetLayers(layerPtrs, 1, tracking.HeadPose.ThePose, now);
 
         // FPS counter on top of everything, ours and the game's. Head-locked: the pose is relative to the head.
         if (wantFpsHud()) {

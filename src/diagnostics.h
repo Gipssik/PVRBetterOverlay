@@ -17,6 +17,15 @@ int runControllerPreview(const std::wstring& outDir);
 // Renders the control panel in a couple of states to <outDir>\panel_*.bmp.
 int runPanelPreview(const std::wstring& outDir);
 
+// Renders every built-in widget with demo data, once per style, to <outDir>\widgets_<style>.bmp.
+int runWidgetPreview(const std::wstring& outDir);
+
+// Starts a plugin like the overlay would and saves a frame of each of its widgets to <outDir>\\plugin_<id>.bmp.
+int runPluginTest(const std::wstring& pluginFolder, const std::wstring& outDir);
+
+// Installs a plugin (.zip or folder) into %LOCALAPPDATA%\\PVRBetterOverlay\\plugins, switched off.
+int runInstallPlugin(const std::wstring& source);
+
 // Writes the VR games Pimax's service knows about to `outFile`. Launches nothing.
 int runGamesList(const std::wstring& outFile);
 // Live round trip on Pimax EVO profiles with a throwaway profile; leaves the active profile as it was.

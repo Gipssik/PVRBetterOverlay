@@ -1,7 +1,7 @@
 #pragma once
 
 // The toolbar that floats just below the screens:
-//   [Games] [Theater] [Passthrough] [Keyboard] | [Screenshot] [Record] | [Calibrate] [Settings]   14:32
+//   [Games] [Theater] [Passthrough] [Keyboard] | [Screenshot] [Record] | [Calibrate] [Widgets] [Settings]   14:32
 // Icon buttons (Segoe Fluent Icons) with small labels; everything rarely used lives in the Settings sheet.
 // Drawn with Direct2D into a quad layer, only when its state changes. Interaction (which hand, press/
 // release) lives in the overlay; this class knows the layout, hit testing and drawing.
@@ -12,14 +12,14 @@
 
 namespace pd {
 
-enum class PanelElement { None, Games, Theater, Passthrough, Keyboard, Screenshot, Record, Calibrate, Settings };
+enum class PanelElement { None, Games, Theater, Passthrough, Keyboard, Screenshot, Record, Calibrate, Widgets, Settings };
 
 enum class RecordUiState { Idle, Starting, Recording, Stopping, Saved, Failed };
 enum class ShotUiState { Idle, Busy, Saved, Failed };
 
 class Panel {
 public:
-    static constexpr int kWidth = 1930;
+    static constexpr int kWidth = 2115;
     static constexpr int kHeight = 220;
 
     struct State {
@@ -27,6 +27,7 @@ public:
         PanelElement pressed = PanelElement::None;
         bool gamesOpen = false;
         bool settingsOpen = false;
+        bool widgetsOpen = false;
         bool theaterOn = false;
         bool passthroughOn = false;
         bool keyboardOpen = false;

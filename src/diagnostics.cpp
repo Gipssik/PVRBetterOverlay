@@ -28,6 +28,7 @@
 #include "pimaxconfig.h"
 #include "quality.h"
 #include "settingspanel.h"
+#include "widgets/widgetspanel.h"
 #include "shaders.h"
 #include "texutil.h"
 #include "log.h"
@@ -291,6 +292,7 @@ int runPanelPreview(const std::wstring& outDir) {
     busy.hover = PanelElement::Screenshot;
     busy.theaterOn = true;
     busy.settingsOpen = true;
+    busy.widgetsOpen = true;
     busy.passthroughOn = true;
     busy.record = RecordUiState::Recording;
     busy.recordSeconds = 83;
@@ -438,6 +440,61 @@ int runPanelPreview(const std::wstring& outDir) {
     ss.updateNote = L"Developer build in D:\\src\\bin: update it with scripts\\deploy.ps1.";
     saveTextureBmp(device.get(), ctx.get(), settings.drawPreview(ss), {SettingsPanel::kWidth, SettingsPanel::kHeight},
                    outDir + L"\\settings_updates_dev.bmp");
+
+    // Widgets sheet: each tab and page.
+    WidgetsPanel widgetsPanel;
+    if (!widgetsPanel.initialize(nullptr, device.get(), ctx.get())) return 1;
+    WidgetsPanel::State ws;
+    const wchar_t* names[] = {L"Delta", L"Lap times", L"Relative", L"Standings", L"Fuel", L"Tyres", L"Inputs", L"Gear & revs", L"Radar"};
+    for (int i = 0; i < 9; ++i) {
+        ws.widgets.push_back({names[i], i == 6 ? L"With your head" : i == 3 ? L"In the cockpit · locked" : L"In the cockpit",
+                              i == 0 || i == 2 || i == 7 || i == 8});
+    }
+    ws.widgets.push_back({L"Track map", L"Example plugin · In the cockpit", false});
+    ws.hover = {WidgetsControl::WidgetOpen, 2};
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_list.bmp");
+    ws.view = WidgetsView::Widget;
+    ws.hover = {WidgetsControl::Opacity, 1};
+    ws.widgetName = L"Standings";
+    ws.widgetDescription = L"Positions by class: your class in full, the others' leaders";
+    ws.options = {{L"Your class", {L"7 rows", L"9 rows", L"12 rows"}, 1},
+                  {L"Other classes", {L"None", L"1 row", L"2 rows", L"3 rows"}, 3},
+                  {L"Names", {L"Full", L"Short"}, 0}};
+    ws.locked = true;
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_page.bmp");
+    ws.view = WidgetsView::List;
+    ws.tab = WidgetsTab::Presets;
+    ws.hover = {WidgetsControl::PresetItem, 2};
+    ws.presets = {L"Default", L"GT3 endurance", L"Hypercar night", L"Minimal"};
+    ws.activePreset = 1;
+    ws.gameName = L"le mans ultimate.exe";
+    ws.gameLinked = true;
+    ws.gazeDim = true;
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_presets.bmp");
+    ws.view = WidgetsView::NewPreset;
+    ws.newName = L"Rain";
+    ws.newNameNote = L"Type the name on the virtual keyboard. Enter creates the preset, Esc cancels.";
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_newpreset.bmp");
+    ws.view = WidgetsView::List;
+    ws.tab = WidgetsTab::Plugins;
+    ws.hover = {WidgetsControl::PluginRemove, 1};
+    ws.plugins = {{L"Sim racing", L"Built in · Le Mans Ultimate", L"On", true, false, false, true},
+                  {L"Track map", L"v1.0 · Example · A map of the track", L"Running", true, true, false, true},
+                  {L"Spotter", L"v0.3 · Someone", L"Stopped 3 times; switch it off and on to retry", true, true, true, false},
+                  {L"Weather", L"v2.1", L"Off", false, true, false, false}};
+    ws.message = L"Installed Track map. Switch it on in the list to start it.";
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_plugins.bmp");
+    ws.view = WidgetsView::Import;
+    ws.hover = {WidgetsControl::ImportItem, 0};
+    ws.imports = {L"pvrbo-trackmap-1.0.zip", L"spotter-plugin"};
+    ws.message.clear();
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_import.bmp");
 
     // FPS counter: on target, with Smart Smoothing, struggling, nothing known yet.
     FpsHud hud;
