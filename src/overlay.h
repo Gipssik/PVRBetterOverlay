@@ -27,6 +27,9 @@
 #include "settings.h"
 #include "settingspanel.h"
 #include "updater.h"
+#include "noticepanel.h"
+#include "windowhost.h"
+#include "windowspanel.h"
 #include "widgets/widgethost.h"
 #include "widgets/widgetspanel.h"
 
@@ -45,7 +48,7 @@ public:
 private:
     struct Screen {
         MonitorInfo info;
-        std::unique_ptr<MonitorCapture> capture;
+        std::unique_ptr<GraphicsCapture> capture;
         pvrTextureSwapChain chain = nullptr;
         std::vector<winrt::com_ptr<ID3D11Texture2D>> buffers;
         int width = 0, height = 0;
@@ -81,10 +84,20 @@ private:
     void updateFpsHud(double now);
     void publishVisibility(bool force);
     PanelTarget placePanel(const PanelTarget& ideal, float dt);
+    // Quad layers of one kind (widgets, windows) with an eye-buffer layer for those past the runtime's limit.
+    struct LayerGroup {
+        std::vector<QuadLayer> layers;
+        std::vector<pvrLayerQuad> quads;
+        EyeLayer eye;
+        pvrLayerEyeFov eyeLayer{};
+        bool ok = false, tried = false;
+    };
+    void pushLayerGroup(LayerGroup& group, const char* name, std::vector<const pvrLayerHeader*>& layerPtrs, size_t reserved,
+                        const pvrPosef& head, double now);
     void buildPointerVisuals(std::vector<Ribbon>& ribbons, std::vector<Dot>& dots, std::vector<MeshDraw>& meshes) const;
     void pulse(int hand);
 
-    enum class Sheet { None, Games, Settings, Widgets };
+    enum class Sheet { None, Games, Settings, Widgets, Windows };
 
     // Layout (normal vs theater)
     LayoutParams effectiveLayout() const;
@@ -100,6 +113,7 @@ private:
     PanelTarget computePanelTarget(const std::vector<QuadPlacement>& placements, const std::vector<size_t>& shown) const;
     PanelTarget computeSheetTarget(const PanelTarget& toolbar) const;
     PanelTarget computeKeyboardTarget(const PanelTarget& toolbar) const;
+    PanelTarget computeNoticeTarget(const PanelTarget& toolbar) const;
     void openSheet(Sheet sheet);
     void setKeyboardOpen(bool open);
     void updateUi(const PanelTarget& sheet, const pvrInputState& input, const pvrPosef& head, float dt, double now);
@@ -134,6 +148,19 @@ private:
     void createPresetFromName();
     WidgetsPanel::State widgetsState() const;
     void pushWidgetLayers(std::vector<const pvrLayerHeader*>& layerPtrs, size_t reserved, const pvrPosef& head, double now);
+
+    // Windows shown in VR
+    void updateWindows(double now, float dt, const Pose& head, bool headValid, const std::vector<QuadPlacement>& placements,
+                       const std::vector<size_t>& shown, bool arrangingNow);
+    void setWindowsView(WindowsView view);
+    void activateWindows(const WindowsHit& hit);
+    WindowsPanel::State windowsState() const;
+    void openWindowPage(size_t window);
+    void focusForInput(int window);
+    void beforePointerInput(const HandRay& ray);
+    // An administrator window is in front (or was clicked) and Windows drops our input: say so for a while.
+    void noticeBlockedInput(HWND blocker, bool targetIsBlocker);
+    void returnFocusToGame();
 
     pvrEnvHandle m_env = nullptr;
     pvrSessionHandle m_session = nullptr;
@@ -226,13 +253,34 @@ private:
     std::vector<std::wstring> m_importPaths;
     std::wstring m_widgetsMessage;
     bool m_widgetsMessageError = false;
-    std::vector<widgets::WidgetLayer> m_widgetLayers;
-    std::vector<pvrLayerQuad> m_widgetQuads;
-    EyeLayer m_widgetLayer;  // widgets past the layer limit, drawn into one eye buffer
-    pvrLayerEyeFov m_widgetEyeLayer{};
-    bool m_widgetLayerOk = false, m_widgetLayerTried = false;
+    LayerGroup m_widgetGroup;
     uint32_t m_gameExePid = 0;
     std::wstring m_gameExe;  // lower-case exe name of the game in front
+
+    // Desktop windows shown in VR on their own, and the Windows sheet.
+    WindowHost m_windows;
+    bool m_windowsOk = false;
+    WindowsPanel m_windowsPanel;
+    bool m_windowsPanelOk = false;
+    WindowsTab m_windowsTab = WindowsTab::Added;
+    WindowsView m_windowsView = WindowsView::List;
+    WindowsHit m_windowsPressed;
+    size_t m_windowPage = 0;  // entry shown on the window page
+    float m_windowsScroll = 0;
+    std::wstring m_windowsMessage;
+    bool m_windowsMessageError = false;
+    double m_nextOpenWindowsRefresh = 0;
+    LayerGroup m_windowGroup;
+    // In a game, the window that had the keyboard before a click went to a window in VR: it gets it back when
+    // the overlay hides.
+    HWND m_focusReturn = nullptr;
+
+    // Notice above the toolbar (Windows blocking our input, ...), shown until m_noticeUntil.
+    NoticePanel m_notice;
+    bool m_noticeOk = false;
+    NoticePanel::State m_noticeState;
+    double m_noticeUntil = 0;
+    double m_frameNow = 0;
 
     // Virtual keyboard below the toolbar.
     KeyboardPanel m_keyboardPanel;

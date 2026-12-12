@@ -51,12 +51,22 @@ IDirect3DDevice makeWinrtDevice(ID3D11Device* device) {
     return inspectable.as<IDirect3DDevice>();
 }
 
-MonitorCapture::MonitorCapture(const IDirect3DDevice& device, const MonitorInfo& monitor)
+GraphicsCapture::GraphicsCapture(const IDirect3DDevice& device, const MonitorInfo& monitor)
     : m_device(device), m_name(monitor.device) {
     auto interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
     winrt::check_hresult(interop->CreateForMonitor(monitor.handle, winrt::guid_of<IGraphicsCaptureItem>(),
                                                    winrt::put_abi(m_item)));
+    start();
+}
 
+GraphicsCapture::GraphicsCapture(const IDirect3DDevice& device, HWND window, const std::wstring& name)
+    : m_device(device), m_name(name) {
+    auto interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+    winrt::check_hresult(interop->CreateForWindow(window, winrt::guid_of<IGraphicsCaptureItem>(), winrt::put_abi(m_item)));
+    start();
+}
+
+void GraphicsCapture::start() {
     m_poolSize = m_item.Size();
     m_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(m_device, kPixelFormat, kPoolBuffers, m_poolSize);
     m_session = m_pool.CreateCaptureSession(m_item);
@@ -70,13 +80,13 @@ MonitorCapture::MonitorCapture(const IDirect3DDevice& device, const MonitorInfo&
     LOG("capture %ls: started %dx%d", m_name.c_str(), m_poolSize.Width, m_poolSize.Height);
 }
 
-MonitorCapture::~MonitorCapture() {
+GraphicsCapture::~GraphicsCapture() {
     if (m_held) m_held.Close();
     if (m_session) m_session.Close();
     if (m_pool) m_pool.Close();
 }
 
-void MonitorCapture::poll() {
+void GraphicsCapture::poll() {
     Direct3D11CaptureFrame newest{nullptr};
     while (auto frame = m_pool.TryGetNextFrame()) {
         if (newest) newest.Close();
@@ -91,7 +101,7 @@ void MonitorCapture::poll() {
 
     const auto content = m_held.ContentSize();
     if (content.Width != m_poolSize.Width || content.Height != m_poolSize.Height) {
-        // Monitor resolution changed; the next frames will come at the new size.
+        // Monitor resolution or window size changed; the next frames will come at the new size.
         LOG("capture %ls: size %dx%d -> %dx%d", m_name.c_str(), m_poolSize.Width, m_poolSize.Height, content.Width,
             content.Height);
         m_poolSize = content;
@@ -99,7 +109,7 @@ void MonitorCapture::poll() {
     }
 }
 
-bool MonitorCapture::takeFresh(winrt::com_ptr<ID3D11Texture2D>& texture, SIZE& contentSize) {
+bool GraphicsCapture::takeFresh(winrt::com_ptr<ID3D11Texture2D>& texture, SIZE& contentSize) {
     if (!m_fresh || !m_held) {
         return false;
     }

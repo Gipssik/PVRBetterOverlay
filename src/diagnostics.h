@@ -8,6 +8,10 @@ namespace pd {
 // Needs no headset, so the capture + layout path can be checked on the desktop.
 int runCaptureTest(const std::wstring& outDir);
 
+// Lists the windows that can be shown in VR and saves a frame of the first few (or of those whose title
+// contains `only`), drawn like in VR (rounded corners), to <outDir>\window_N.bmp. Needs no headset.
+int runWindowsTest(const std::wstring& outDir, const std::wstring& only = L"");
+
 // Renders the environment shader from a few viewpoints to <outDir>\env_*.bmp (no headset needed).
 int runEnvironmentPreview(const std::wstring& outDir);
 

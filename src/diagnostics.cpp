@@ -29,6 +29,11 @@
 #include "quality.h"
 #include "settingspanel.h"
 #include "widgets/widgetspanel.h"
+#include "noticepanel.h"
+#include "windowbar.h"
+#include "windowlist.h"
+#include "windowspanel.h"
+#include "windowsurface.h"
 #include "shaders.h"
 #include "texutil.h"
 #include "log.h"
@@ -61,7 +66,7 @@ int runCaptureTest(const std::wstring& outDir) {
             q.widthM, q.heightM, q.pose.position.x, q.pose.position.y, q.pose.position.z,
             yawOf(q.pose.orientation) * 180.0f / kPi);
 
-        MonitorCapture capture(winrtDevice, m);
+        GraphicsCapture capture(winrtDevice, m);
         winrt::com_ptr<ID3D11Texture2D> tex;
         SIZE size{};
         bool got = false;
@@ -82,6 +87,88 @@ int runCaptureTest(const std::wstring& outDir) {
     }
     LOG("capture test done: %d/%zu monitors", saved, monitors.size());
     return saved == static_cast<int>(monitors.size()) ? 0 : 1;
+}
+
+int runWindowsTest(const std::wstring& outDir, const std::wstring& only) {
+    LOG("windows test -> %ls", outDir.c_str());
+    winrt::com_ptr<ID3D11Device> device;
+    winrt::com_ptr<ID3D11DeviceContext> ctx;
+    winrt::check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                           nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, ctx.put()));
+    device.as<ID3D11Multithread>()->SetMultithreadProtected(TRUE);
+    auto winrtDevice = makeWinrtDevice(device.get());
+    winrt::com_ptr<ID2D1Factory1> factory;
+    D2D1_FACTORY_OPTIONS options{};
+    winrt::check_hresult(
+        D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, __uuidof(ID2D1Factory1), &options, factory.put_void()));
+    winrt::com_ptr<ID2D1Device> d2dDevice;
+    winrt::check_hresult(factory->CreateDevice(device.as<IDXGIDevice>().get(), d2dDevice.put()));
+    winrt::com_ptr<ID2D1DeviceContext> d2d;
+    winrt::check_hresult(d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, d2d.put()));
+
+    const auto windows = listDesktopWindows();
+    int saved = 0, tried = 0;
+    for (const auto& w : windows) {
+        RECT r{};
+        windowFrame(w.hwnd, r);
+        LOG("window \"%ls\" exe %ls class %ls %ldx%ld at (%ld,%ld)%s%s%s", w.title.c_str(), w.exe.c_str(), w.cls.c_str(),
+            r.right - r.left, r.bottom - r.top, r.left, r.top, w.minimized ? " minimized" : "", w.panel ? " panel" : "",
+            inputBlockedBy(w.hwnd) ? " administrator (blocks our input)" : "");
+        if (w.minimized || tried >= 3) continue;
+        if (!only.empty() && w.title.find(only) == std::wstring::npos) continue;
+        ++tried;
+        try {
+            GraphicsCapture capture(winrtDevice, w.hwnd, w.title);
+            winrt::com_ptr<ID3D11Texture2D> tex;
+            SIZE size{};
+            bool got = false;
+            for (int tries = 0; tries < 100 && !got; ++tries) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                capture.poll();
+                got = capture.takeFresh(tex, size);
+            }
+            if (!got) {
+                LOG("  no frame within 2s");
+                continue;
+            }
+            WindowSurface surface;
+            surface.initialize(nullptr, device.get(), ctx.get(), d2d.get(), true);
+            const float corner = 8.0f * GetDpiForWindow(w.hwnd) / 96.0f;
+            if (!surface.draw(tex.get(), size, saved == 0 ? 0.5f : 1.0f, corner, 0)) {
+                LOG("  drawing failed");
+                continue;
+            }
+            const std::wstring path = outDir + L"\\window_" + std::to_wstring(saved) + L".bmp";
+            if (saveTextureBmp(device.get(), ctx.get(), surface.canvas(), {surface.width(), surface.height()}, path)) {
+                LOG("  saved %ldx%ld -> %ls", size.cx, size.cy, path.c_str());
+                ++saved;
+                // The mipmapped copy drawn into recordings: save level 2 (a quarter of the size).
+                if (ID3D11ShaderResourceView* mips = surface.updateMips()) {
+                    winrt::com_ptr<ID3D11Resource> res;
+                    mips->GetResource(res.put());
+                    const UINT mw = std::max(1, surface.width() >> 2), mh = std::max(1, surface.height() >> 2);
+                    D3D11_TEXTURE2D_DESC td{};
+                    td.Width = mw;
+                    td.Height = mh;
+                    td.MipLevels = td.ArraySize = 1;
+                    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                    td.SampleDesc.Count = 1;
+                    winrt::com_ptr<ID3D11Texture2D> level;
+                    if (SUCCEEDED(device->CreateTexture2D(&td, nullptr, level.put()))) {
+                        ctx->CopySubresourceRegion(level.get(), 0, 0, 0, 0, res.get(), 2, nullptr);
+                        const std::wstring mipPath = outDir + L"\\window_" + std::to_wstring(saved - 1) + L"_mip2.bmp";
+                        saveTextureBmp(device.get(), ctx.get(), level.get(), {static_cast<LONG>(mw), static_cast<LONG>(mh)}, mipPath);
+                    }
+                } else {
+                    LOG("  no mipmapped copy");
+                }
+            }
+        } catch (const winrt::hresult_error& e) {
+            LOG("  capture failed 0x%08lx: %ls", static_cast<unsigned long>(e.code()), e.message().c_str());
+        }
+    }
+    LOG("windows test done: %zu windows, %d saved", windows.size(), saved);
+    return saved == tried ? 0 : 1;
 }
 
 int runEnvironmentPreview(const std::wstring& outDir) {
@@ -293,6 +380,7 @@ int runPanelPreview(const std::wstring& outDir) {
     busy.theaterOn = true;
     busy.settingsOpen = true;
     busy.widgetsOpen = true;
+    busy.windowsOpen = true;
     busy.passthroughOn = true;
     busy.record = RecordUiState::Recording;
     busy.recordSeconds = 83;
@@ -495,6 +583,57 @@ int runPanelPreview(const std::wstring& outDir) {
     ws.message.clear();
     saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
                    outDir + L"\\widgets_import.bmp");
+
+    // Windows sheet and a window's bar.
+    WindowsPanel windowsPanel;
+    if (!windowsPanel.initialize(nullptr, device.get(), ctx.get())) return 1;
+    WindowsPanel::State wn;
+    wn.rows = {{L"#general - Discord", L"In place", true, true},
+               {L"Twitch - Chat", L"With your head", false, true},
+               {L"OBS 30.2.0 - Profile: Racing", L"Minimized", false, true},
+               {L"Spotify Premium", L"Closed: comes back when it opens", true, false}};
+    wn.hover = {WindowsControl::RowOpen, 1};
+    saveTextureBmp(device.get(), ctx.get(), windowsPanel.drawPreview(wn), {WindowsPanel::kWidth, WindowsPanel::kHeight},
+                   outDir + L"\\windows_list.bmp");
+    WindowsPanel::State empty;
+    saveTextureBmp(device.get(), ctx.get(), windowsPanel.drawPreview(empty), {WindowsPanel::kWidth, WindowsPanel::kHeight},
+                   outDir + L"\\windows_empty.bmp");
+    wn.tab = WindowsTab::Open;
+    wn.hover = {WindowsControl::OpenItem, 2};
+    wn.open = {{L"#general - Discord", L"discord.exe", true},
+               {L"README.md - PVRBetterOverlay - Visual Studio Code", L"code.exe", false},
+               {L"Le Mans Ultimate - Steam Community - Google Chrome", L"chrome.exe", false},
+               {L"Calculator", L"applicationframehost.exe", false}};
+    wn.message = L"Added “#general - Discord” beside your screens.";
+    saveTextureBmp(device.get(), ctx.get(), windowsPanel.drawPreview(wn), {WindowsPanel::kWidth, WindowsPanel::kHeight},
+                   outDir + L"\\windows_open.bmp");
+    wn.view = WindowsView::Window;
+    wn.hover = {WindowsControl::Remove};
+    wn.title = L"#general - Discord";
+    wn.detail = L"discord.exe · In place";
+    wn.present = wn.pinned = true;
+    wn.opacity = 1;
+    saveTextureBmp(device.get(), ctx.get(), windowsPanel.drawPreview(wn), {WindowsPanel::kWidth, WindowsPanel::kHeight},
+                   outDir + L"\\windows_page.bmp");
+    WindowBar bar;
+    if (!bar.initialize(nullptr, device.get(), ctx.get())) return 1;
+    WindowBar::State bs;
+    bs.title = L"#general - Discord";
+    bs.pinned = true;
+    bs.hover = BarElement::Grab;
+    saveTextureBmp(device.get(), ctx.get(), bar.drawPreview(bs), {WindowBar::kWidth, WindowBar::kHeight},
+                   outDir + L"\\window_bar.bmp");
+    bs.hover = BarElement::Remove;
+    bs.pinned = false;
+    saveTextureBmp(device.get(), ctx.get(), bar.drawPreview(bs), {WindowBar::kWidth, WindowBar::kHeight},
+                   outDir + L"\\window_bar_remove.bmp");
+    NoticePanel notice;
+    if (!notice.initialize(nullptr, device.get(), ctx.get())) return 1;
+    NoticePanel::State ns{L"“Administrator: Windows PowerShell” runs as administrator",
+                          L"Windows doesn't let the overlay click or type in it. Use your mouse and keyboard for it, or "
+                          L"click another window first."};
+    saveTextureBmp(device.get(), ctx.get(), notice.drawPreview(ns), {NoticePanel::kWidth, NoticePanel::kHeight},
+                   outDir + L"\\notice_admin.bmp");
 
     // FPS counter: on target, with Smart Smoothing, struggling, nothing known yet.
     FpsHud hud;

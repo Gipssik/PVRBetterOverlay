@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <climits>
 #include <cstdlib>
 #include <string>
 
@@ -74,23 +75,30 @@ HandRay PointerInput::castRay(int hand, const pvrTrackingState& tracking, const 
     r.orientation = toQuat(state.ThePose.Orientation);
     r.dir = rotate(r.orientation * m_pitchOffset, {0, 0, -1});
 
+    // What's drawn on top wins (the higher layer), then the nearer of the same layer.
     float bestT = 1e9f;
+    int bestLayer = INT_MIN;
+    auto better = [&](int layer, float t) { return layer > bestLayer || (layer == bestLayer && t < bestT); };
     float t, u, v;
     for (const auto& s : screens) {
         if (!rayQuad(r.origin, r.dir, s.pose, s.widthM, s.heightM, t, u, v)) continue;
-        if (t >= bestT || u < 0 || u > 1 || v < 0 || v > 1) continue;
+        if (!better(s.layer, t) || u < 0 || u > 1 || v < 0 || v > 1) continue;
         bestT = t;
+        bestLayer = s.layer;
         r.hit = true;
         r.point = r.origin + r.dir * t;
         r.pixelX = std::min(s.rect.left + u * s.rect.width(), static_cast<float>(s.rect.right - 1));
         r.pixelY = std::min(s.rect.top + v * s.rect.height(), static_cast<float>(s.rect.bottom - 1));
+        r.window = s.window;
     }
-    // Panels sit in front of the screens and win whenever the ray reaches them first.
+    // Panels are drawn over the screens (and the toolbar, sheet and keyboard over the windows too).
     for (const auto& panel : panels) {
         if (!panel.enabled || !rayQuad(r.origin, r.dir, panel.pose, panel.widthM, panel.heightM, t, u, v)) continue;
-        if (t >= bestT || u < 0 || u > 1 || v < 0 || v > 1) continue;
+        if (!better(panel.layer, t) || u < 0 || u > 1 || v < 0 || v > 1) continue;
         bestT = t;
+        bestLayer = panel.layer;
         r.hit = false;
+        r.window = -1;
         r.onPanel = true;
         r.panelId = panel.id;
         r.point = r.origin + r.dir * t;
@@ -142,7 +150,7 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
         }
 
         // Grip + stick on either hand adjusts the whole layout.
-        if (gripHeld(input, h)) {
+        if (gripHeld(input, h) && !m_busy[h]) {
             adjust.scaleRate += applyDeadzone(input.JoyStick[h].y);
             adjust.distanceRate += applyDeadzone(input.JoyStick[h].x);
         }
@@ -150,12 +158,31 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
 
     const int h = m_activeHand;
     const HandRay& ray = m_rays[h];
+    const bool busy = m_busy[h];
+    const bool grip = gripHeld(input, h);
     const bool secondary = (input.HandButtons[h] & pvrButton_B) != 0;
     const bool secondaryPressed = secondary && !m_secondaryHeld[h];
+    // Grip + trigger grabs windows instead of clicking.
+    const bool click = triggerPressed[h] && !grip && !busy;
     // Clicking with the controller takes the cursor back first, so clicks land where the laser points.
-    updateOwnership(ray, triggerPressed[h] || secondaryPressed);
+    if (!busy) updateOwnership(ray, click || secondaryPressed);
+    // A window shown in VR may be covered on the desktop, and an administrator window in front blocks all our
+    // input: let the overlay sort out the foreground before input goes out.
+    auto toWindow = [&] {
+        if (m_beforeInput) m_beforeInput(ray);
+        // The cursor may have stayed put meanwhile (Windows refuses to move it while an administrator window is
+        // in front): put it under the laser now, so the click lands there.
+        if (!m_ownsCursor || !m_haveSmoothed) return;
+        const POINT pt{std::lround(m_smoothX), std::lround(m_smoothY)};
+        POINT cursor{};
+        if (GetCursorPos(&cursor) && (cursor.x != pt.x || cursor.y != pt.y) && SetCursorPos(pt.x, pt.y)) {
+            m_lastSet = pt;
+            if (m_cursorBlocked) LOG("pointer: cursor moves again");
+            m_cursorBlocked = false;
+        }
+    };
 
-    if (m_ownsCursor && ray.hit) {
+    if (m_ownsCursor && ray.hit && !busy) {
         const float jump = std::hypot(ray.pixelX - m_smoothX, ray.pixelY - m_smoothY);
         if (!m_haveSmoothed || jump > kJumpResetPixels) {
             m_smoothX = ray.pixelX;
@@ -183,7 +210,8 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
         }
     }
 
-    if (triggerPressed[h] && ray.hit && !m_leftDown) {
+    if (click && ray.hit && !m_leftDown) {
+        toWindow();
         sendMouse(MOUSEEVENTF_LEFTDOWN);
         m_leftDown = true;
         haptic(h);
@@ -192,7 +220,8 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
         m_leftDown = false;
     }
 
-    if (secondaryPressed && ray.hit && !m_rightDown) {
+    if (secondaryPressed && ray.hit && !m_rightDown && !busy) {
+        toWindow();
         sendMouse(MOUSEEVENTF_RIGHTDOWN);
         m_rightDown = true;
         haptic(h);
@@ -203,9 +232,10 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
     m_secondaryHeld[h] = secondary;
 
     // Stick scrolls, unless grip is turning it into a layout control.
-    if (!gripHeld(input, h) && ray.hit) {
+    if (!grip && ray.hit && !busy) {
         m_wheelAccum += applyDeadzone(input.JoyStick[h].y) * kWheelUnitsPerSecond * dt;
         m_hwheelAccum += applyDeadzone(input.JoyStick[h].x) * kWheelUnitsPerSecond * dt;
+        if (std::fabs(m_wheelAccum) >= kWheelChunk || std::fabs(m_hwheelAccum) >= kWheelChunk) toWindow();
         if (std::fabs(m_wheelAccum) >= kWheelChunk) {
             const int amount = static_cast<int>(m_wheelAccum);
             sendMouse(MOUSEEVENTF_WHEEL, amount);
@@ -226,6 +256,7 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
         m_rays[i].pressed = m_triggerHeld[i];
         m_rays[i].triggerPressed = triggerPressed[i];
         m_rays[i].triggerReleased = triggerReleased[i];
+        m_rays[i].grip = gripHeld(input, i);
     }
 
     adjust.scaleRate = std::clamp(adjust.scaleRate, -1.0f, 1.0f);

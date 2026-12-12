@@ -20,6 +20,7 @@
 
 #include "eyelayer.h"
 #include "input.h"
+#include "quadlayer.h"
 #include "sim/simsource.h"
 #include "uisurface.h"
 #include "widgets/pluginhost.h"
@@ -32,15 +33,7 @@ inline constexpr const char* kBuiltinPluginId = "builtin.simracing";
 inline constexpr int kWidgetTargetBase = 100;  // PanelTarget ids of widgets while arranging
 
 // One widget image to show this frame.
-struct WidgetLayer {
-    pvrTextureSwapChain chain = nullptr;
-    ID3D11ShaderResourceView* srv = nullptr;
-    int width = 0, height = 0;
-    Pose pose;       // relative to the head when headLocked, else world
-    Pose worldPose;  // world, always (for drawing it into an eye buffer instead)
-    float widthM = 0, heightM = 0;
-    bool headLocked = false;
-};
+using WidgetLayer = pd::QuadLayer;
 
 struct PluginRow {
     std::string id;

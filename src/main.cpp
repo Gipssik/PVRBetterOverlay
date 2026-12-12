@@ -46,11 +46,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::wstring mode = argc > 1 ? argv[1] : L"";
     std::wstring arg = argc > 2 ? argv[2] : pd::appDataDir();
     std::wstring arg2 = argc > 3 ? argv[3] : pd::appDataDir();
+    const std::wstring arg2Raw = argc > 3 ? argv[3] : L"";
     LocalFree(argv);
 
     try {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         if (mode == L"--test-capture") return pd::runCaptureTest(arg);
+        if (mode == L"--test-windows") return pd::runWindowsTest(arg, arg2Raw);
         if (mode == L"--probe") return pd::runProbe();
         if (mode == L"--preview-environment") return pd::runEnvironmentPreview(arg);
         if (mode == L"--preview-panel") return pd::runPanelPreview(arg);

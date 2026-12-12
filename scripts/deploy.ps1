@@ -22,7 +22,7 @@ if (-not (Test-Path (Join-Path $build 'CMakeCache.txt'))) {
 }
 & $cmake --build $build --config $Config
 if ($LASTEXITCODE) { throw 'Build failed' }
-foreach ($test in 'layout_test', 'idle_test', 'updatecore_test', 'pimaxconfig_test', 'fpsmeter_test', 'sim_test', 'widgets_test') {
+foreach ($test in 'layout_test', 'idle_test', 'updatecore_test', 'pimaxconfig_test', 'fpsmeter_test', 'sim_test', 'windows_test', 'widgets_test') {
     & (Join-Path $build "$Config\$test.exe")
     if ($LASTEXITCODE) { throw "$test failed" }
 }

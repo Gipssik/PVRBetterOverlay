@@ -14,6 +14,7 @@
 
 #include "log.h"
 #include "pimaxconfig.h"
+#include "windowlist.h"
 
 namespace pd {
 
@@ -60,6 +61,7 @@ Overlay::Overlay() {
     m_settings = Settings::load(m_settingsPath);
     m_settings.save(m_settingsPath);  // write defaults so the file is discoverable and editable
     m_pointer.configure(m_settings.pointerPitchDeg, m_settings.pointerSmoothing);
+    m_pointer.setBeforeInputHandler([this](const HandRay& ray) { beforePointerInput(ray); });
 }
 
 Overlay::~Overlay() {
@@ -76,7 +78,11 @@ Overlay::~Overlay() {
     m_fpsHud.shutdown();
     m_widgetsPanel.shutdown();
     m_widgets.shutdown();
-    m_widgetLayer.shutdown();
+    m_widgetGroup.eye.shutdown();
+    m_windowsPanel.shutdown();
+    m_windows.shutdown();
+    m_notice.shutdown();
+    m_windowGroup.eye.shutdown();
     destroyScreens();
     if (m_session) pvr_destroySession(m_session);
     if (m_env) pvr_shutdown(m_env);
@@ -129,6 +135,9 @@ bool Overlay::initialize() {
         m_fpsHudOk = m_fpsHud.initialize(m_session, m_device.get(), m_context.get());
         m_widgetsPanelOk = m_widgetsPanel.initialize(m_session, m_device.get(), m_context.get());
         m_widgetsOk = m_widgets.initialize(m_session, m_device.get(), m_context.get());
+        m_windowsPanelOk = m_windowsPanel.initialize(m_session, m_device.get(), m_context.get());
+        m_noticeOk = m_notice.initialize(m_session, m_device.get(), m_context.get());
+        m_windowsOk = m_windows.initialize(m_session, m_device.get(), m_context.get(), m_winrtDevice, m_settings.srgb);
     } catch (const winrt::hresult_error& e) {
         LOG("panel init failed 0x%08lx", static_cast<unsigned long>(e.code()));
     }
@@ -217,7 +226,7 @@ void Overlay::rebuildScreens(std::vector<MonitorInfo> monitors) {
         }
 
         try {
-            s.capture = std::make_unique<MonitorCapture>(m_winrtDevice, m);
+            s.capture = std::make_unique<GraphicsCapture>(m_winrtDevice, m);
         } catch (const winrt::hresult_error& e) {
             LOG("  capture failed 0x%08lx: %ls", static_cast<unsigned long>(e.code()), e.message().c_str());
             pvr_destroyTextureSwapChain(m_session, s.chain);
@@ -310,6 +319,7 @@ void Overlay::setVisible(bool visible, const char* reason) {
     if (!visible) {
         m_pointer.releaseAll();
         m_keys.releaseAll();  // nothing stays held in Windows while the overlay is away
+        returnFocusToGame();
     }
     LOG("screens %s (%s)", visible ? "shown" : "hidden", reason);
     // The frame loop notices if this changes what the runtime should composite and publishes it.
@@ -385,7 +395,8 @@ void Overlay::togglePassthrough() {
 // hidden but no game is running, so our environment (or the passthrough view) replaces Pimax's space
 // background, and whenever the FPS counter is on.
 bool Overlay::wantComposited() const {
-    return m_visible || wantEnvironment() || wantPassthroughLayer() || wantFpsHud() || (m_widgetsOk && m_widgets.wantComposited());
+    return m_visible || wantEnvironment() || wantPassthroughLayer() || wantFpsHud() || (m_widgetsOk && m_widgets.wantComposited()) ||
+           (m_windowsOk && m_windows.wantComposited());
 }
 
 // The FPS counter keeps the overlay composited over games, with only this small head-locked layer.
@@ -517,6 +528,7 @@ void Overlay::watchVisibleApp(double now) {
         // next home press shows it instead of needing two presses).
         setVisible(false, "app started");
     } else if (gameExited) {
+        m_focusReturn = nullptr;
         // Bring the desktop back, like Pimax's overlay does. Force it: the runtime may have reset it.
         setVisible(true, "app exited");
         publishVisibility(true);
@@ -683,6 +695,7 @@ PanelTarget Overlay::computeSheetTarget(const PanelTarget& toolbar) const {
     p.id = kSheetId;
     const bool ok = m_sheetShown == Sheet::Games      ? m_gamesPanelOk
                     : m_sheetShown == Sheet::Widgets ? m_widgetsPanelOk
+                    : m_sheetShown == Sheet::Windows ? m_windowsPanelOk
                                                      : m_settingsPanelOk;
     p.enabled = ok && m_sheetShown != Sheet::None && m_sheetAnim > 0.01f;
     if (!p.enabled) return p;
@@ -726,6 +739,24 @@ PanelTarget Overlay::computeKeyboardTarget(const PanelTarget& toolbar) const {
     return p;
 }
 
+PanelTarget Overlay::computeNoticeTarget(const PanelTarget& toolbar) const {
+    PanelTarget p;
+    p.id = -1;  // not interactive
+    p.enabled = m_noticeOk && toolbar.enabled && m_frameNow < m_noticeUntil && !m_noticeState.title.empty();
+    if (!p.enabled) return p;
+    // Just above the toolbar and a little closer, so it shows over an open sheet, at the keyboard's density.
+    const Pose toolbarLocal = compose(inverse(m_anchor), toolbar.pose);
+    const float distance = -toolbarLocal.position.z - 0.06f;
+    p.widthM = 0.35f * distance * NoticePanel::kWidth / 1000.0f;
+    p.heightM = p.widthM * NoticePanel::kHeight / NoticePanel::kWidth;
+    const float y = toolbarLocal.position.y + toolbar.heightM * 0.5f + 0.015f + p.heightM * 0.5f;
+    Pose local;
+    local.position = {toolbarLocal.position.x, y, -distance};
+    local.orientation = quatFromAxisAngle({1, 0, 0}, std::atan2(y, distance));
+    p.pose = compose(m_anchor, local);
+    return p;
+}
+
 void Overlay::setKeyboardOpen(bool open) {
     if (m_keyboardOpen == open) return;
     m_keyboardOpen = open;
@@ -740,9 +771,11 @@ void Overlay::openSheet(Sheet sheet) {
     LOG("sheet: %s", sheet == Sheet::Games      ? "games"
                      : sheet == Sheet::Settings ? "settings"
                      : sheet == Sheet::Widgets  ? "widgets"
+                     : sheet == Sheet::Windows  ? "windows"
                                                 : "closed");
     setQualityView(QualityView::Main);  // a half-typed profile name doesn't survive closing
     setWidgetsView(WidgetsView::List);
+    setWindowsView(WindowsView::List);
     m_deletePreset = m_removePlugin = -1;
     if (sheet == Sheet::None) return;
     // Switching straight from one sheet to the other swaps the content in place.
@@ -752,6 +785,10 @@ void Overlay::openSheet(Sheet sheet) {
     if (sheet == Sheet::Widgets) {
         m_widgetsScroll = 0;
         m_widgetsMessage.clear();
+    } else if (sheet == Sheet::Windows) {
+        m_windowsMessage.clear();
+        m_windows.refreshOpenWindows();
+        m_nextOpenWindowsRefresh = 0;
     } else if (sheet == Sheet::Games) {
         // Refresh on open so newly installed games show up; the list from last time shows meanwhile.
         m_games.refresh();
@@ -919,35 +956,31 @@ void Overlay::updateGameExe() {
     CloseHandle(process);
 }
 
-void Overlay::pushWidgetLayers(std::vector<const pvrLayerHeader*>& layerPtrs, size_t reserved, const pvrPosef& head,
-                               double now) {
-    m_widgetLayers.clear();
-    m_widgetQuads.clear();
-    if (!m_widgetsOk) return;
-    m_widgets.layers(m_widgetLayers);
-    if (m_widgetLayers.empty()) return;
+void Overlay::pushLayerGroup(LayerGroup& g, const char* name, std::vector<const pvrLayerHeader*>& layerPtrs, size_t reserved,
+                             const pvrPosef& head, double now) {
+    g.quads.clear();
+    if (g.layers.empty()) return;
     const size_t used = layerPtrs.size() + reserved;
     const size_t room = used < pvrMaxLayerCount ? pvrMaxLayerCount - used : 0;
-    size_t asQuads = m_widgetLayers.size();
+    size_t asQuads = g.layers.size();
     // While recording or taking a screenshot all of them go into one eye-buffer layer: Pimax's capture
     // misplaces quad layers (as with the screens in record mode). Otherwise only those past the runtime's
     // layer limit share it.
     if (asQuads > room || m_recordMode) {
-        if (!m_widgetLayerTried) {
-            m_widgetLayerTried = true;
-            m_widgetLayerOk =
-                m_widgetLayer.initialize(m_env, m_session, m_device.get(), m_context.get(), kContentLayerDensity, "widgets");
-            LOG("widgets: eye-buffer layer %s", m_widgetLayerOk ? "ready" : "unavailable");
+        if (!g.tried) {
+            g.tried = true;
+            g.ok = g.eye.initialize(m_env, m_session, m_device.get(), m_context.get(), kContentLayerDensity, name);
+            LOG("%s: eye-buffer layer %s", name, g.ok ? "ready" : "unavailable");
         }
-        if (m_recordMode && m_widgetLayerOk && room > 0) {
+        if (m_recordMode && g.ok && room > 0) {
             asQuads = 0;
         } else if (asQuads > room) {
-            asQuads = m_widgetLayerOk && room > 0 ? room - 1 : room;
+            asQuads = g.ok && room > 0 ? room - 1 : room;
         }
     }
-    m_widgetQuads.reserve(pvrMaxLayerCount);  // layerPtrs points into it
+    g.quads.reserve(pvrMaxLayerCount);  // layerPtrs points into it
     for (size_t i = 0; i < asQuads; ++i) {
-        const auto& w = m_widgetLayers[i];
+        const auto& w = g.layers[i];
         pvrLayerQuad q{};
         q.Header.Type = pvrLayerType_Quad;
         q.Header.Flags = w.headLocked ? pvrLayerFlag_HeadLocked : 0;
@@ -955,17 +988,24 @@ void Overlay::pushWidgetLayers(std::vector<const pvrLayerHeader*>& layerPtrs, si
         q.Viewport = {0, 0, w.width, w.height};
         q.QuadPoseCenter = toPvr(w.pose);
         q.QuadSize = {w.widthM, w.heightM};
-        m_widgetQuads.push_back(q);
+        g.quads.push_back(q);
     }
-    for (const auto& q : m_widgetQuads) layerPtrs.push_back(&q.Header);
-    if (asQuads < m_widgetLayers.size() && m_widgetLayerOk && room > 0) {
+    for (const auto& q : g.quads) layerPtrs.push_back(&q.Header);
+    if (asQuads < g.layers.size() && g.ok && room > 0) {
         std::vector<TexturedQuad> rest;
-        for (size_t i = asQuads; i < m_widgetLayers.size(); ++i) {
-            const auto& w = m_widgetLayers[i];
+        for (size_t i = asQuads; i < g.layers.size(); ++i) {
+            const auto& w = g.layers[i];
             rest.push_back({w.worldPose, w.widthM, w.heightM, w.srv});
         }
-        if (m_widgetLayer.renderTexturedQuads(head, now, rest, m_widgetEyeLayer)) layerPtrs.push_back(&m_widgetEyeLayer.Header);
+        if (g.eye.renderTexturedQuads(head, now, rest, g.eyeLayer)) layerPtrs.push_back(&g.eyeLayer.Header);
     }
+}
+
+void Overlay::pushWidgetLayers(std::vector<const pvrLayerHeader*>& layerPtrs, size_t reserved, const pvrPosef& head,
+                               double now) {
+    m_widgetGroup.layers.clear();
+    if (m_widgetsOk) m_widgets.layers(m_widgetGroup.layers);
+    pushLayerGroup(m_widgetGroup, "widgets", layerPtrs, reserved, head, now);
 }
 
 void Overlay::setWidgetsView(WidgetsView view) {
@@ -1193,6 +1233,225 @@ WidgetsPanel::State Overlay::widgetsState() const {
     return s;
 }
 
+// ---- Windows shown in VR ---------------------------------------------------------------------------------
+
+void Overlay::updateWindows(double now, float dt, const Pose& head, bool headValid, const std::vector<QuadPlacement>& placements,
+                            const std::vector<size_t>& shown, bool arrangingNow) {
+    if (!m_windowsOk) return;
+    WindowHost::Frame f;
+    f.now = now;
+    f.dt = dt;
+    f.head = head;
+    f.headValid = headValid;
+    f.anchor = m_anchor;
+    f.anchorValid = m_anchorValid;
+    f.overlayVisible = m_visible && m_anchorValid;
+    f.arranging = arrangingNow;
+    f.recording = m_recordMode;
+    // Where the screens are (seen from the recentered pose), so new windows go beside them, at their scale.
+    float lo = 1e9f, hi = -1e9f;
+    for (size_t k = 0; k < placements.size() && k < shown.size(); ++k) {
+        const QuadPlacement& q = placements[k];
+        for (const float side : {-0.5f, 0.5f}) {
+            const Vec3 edge = q.pose.position + rotate(q.pose.orientation, {side * q.widthM, 0, 0});
+            const float a = std::atan2(edge.x, -edge.z);
+            lo = std::min(lo, a);
+            hi = std::max(hi, a);
+        }
+        const MonitorRect& rect = m_screens[shown[k]].info.rect;
+        if (rect.primary || k == 0) {
+            f.metersPerPixel = q.widthM / static_cast<float>(std::max(1L, rect.width()));
+            f.screensY = q.pose.position.y;
+            f.screensDistance = std::hypot(q.pose.position.x, q.pose.position.z);
+        }
+    }
+    if (lo <= hi) f.screens = {lo, hi};
+    m_windows.update(f);
+
+    // Keep the list of open windows current while it's on screen.
+    if (m_sheet == Sheet::Windows && m_windowsTab == WindowsTab::Open && m_windowsView == WindowsView::List &&
+        now >= m_nextOpenWindowsRefresh) {
+        if (m_nextOpenWindowsRefresh != 0) m_windows.refreshOpenWindows();
+        m_nextOpenWindowsRefresh = now + 2.0;
+    }
+    if (m_windowsView == WindowsView::Window && m_windowPage >= m_windows.count()) setWindowsView(WindowsView::List);
+}
+
+void Overlay::setWindowsView(WindowsView view) {
+    if (view == m_windowsView) return;
+    m_windowsView = view;
+    m_windowsScroll = 0;
+}
+
+void Overlay::openWindowPage(size_t window) {
+    if (window >= m_windows.count()) return;
+    openSheet(Sheet::Windows);
+    m_windowsTab = WindowsTab::Added;
+    m_windowPage = window;
+    setWindowsView(WindowsView::Window);
+}
+
+void Overlay::activateWindows(const WindowsHit& hit) {
+    const size_t count = m_windows.count();
+    const bool pageValid = m_windowPage < count;
+    const auto row = [&](int i) { return i >= 0 && static_cast<size_t>(i) < count; };
+    switch (hit.control) {
+        case WindowsControl::TabAdded:
+        case WindowsControl::TabOpen:
+            m_windowsTab = hit.control == WindowsControl::TabAdded ? WindowsTab::Added : WindowsTab::Open;
+            setWindowsView(WindowsView::List);
+            m_windowsScroll = 0;
+            m_windowsMessage.clear();
+            if (m_windowsTab == WindowsTab::Open) m_windows.refreshOpenWindows();
+            break;
+        case WindowsControl::Close: openSheet(Sheet::None); break;
+        case WindowsControl::Back: setWindowsView(WindowsView::List); break;
+        case WindowsControl::RowPin:
+            if (row(hit.index)) m_windows.setPinned(hit.index, !m_windows.info(hit.index).pinned);
+            break;
+        case WindowsControl::RowOpen:
+            if (row(hit.index)) openWindowPage(static_cast<size_t>(hit.index));
+            break;
+        case WindowsControl::OpenItem: {
+            const auto& open = m_windows.openWindows();
+            if (hit.index < 0 || static_cast<size_t>(hit.index) >= open.size()) break;
+            const DesktopWindow& w = open[hit.index];
+            const bool ok = m_windows.add(w.hwnd);
+            m_windowsMessage = ok ? L"Added “" + w.title + L"” beside your screens." : L"“" + w.title + L"” can't be shown in VR.";
+            m_windowsMessageError = !ok;
+            break;
+        }
+        case WindowsControl::Pinned:
+            if (pageValid) m_windows.setPinned(m_windowPage, !m_windows.info(m_windowPage).pinned);
+            break;
+        case WindowsControl::Anchor:
+            if (pageValid) m_windows.setAnchor(m_windowPage, hit.index == 1 ? WindowAnchor::Head : WindowAnchor::World);
+            break;
+        case WindowsControl::Opacity:
+            if (pageValid) m_windows.setOpacity(m_windowPage, hit.index);
+            break;
+        case WindowsControl::ResetPlace:
+            if (pageValid) m_windows.resetPlacement(m_windowPage);
+            break;
+        case WindowsControl::ShowOnDesktop:
+            if (pageValid) m_windows.showOnDesktop(m_windowPage);
+            break;
+        case WindowsControl::Remove:
+            if (pageValid) m_windows.remove(m_windowPage);
+            setWindowsView(WindowsView::List);
+            break;
+        case WindowsControl::None: break;
+    }
+}
+
+WindowsPanel::State Overlay::windowsState() const {
+    WindowsPanel::State s;
+    s.tab = m_windowsTab;
+    s.view = m_windowsView;
+    s.scroll = m_windowsScroll;
+    s.message = m_windowsMessage;
+    s.messageError = m_windowsMessageError;
+    if (!m_windowsOk) return s;
+
+    auto status = [](const WindowHost::Info& in) -> std::wstring {
+        if (!in.present) return L"Closed: comes back when it opens";
+        if (in.failed) return L"Windows won't let it be captured";
+        if (!in.onDesktop) return L"Hidden on the desktop";
+        if (in.minimized) return L"Minimized";
+        return in.anchor == WindowAnchor::Head ? L"With your head" : L"In place";
+    };
+    for (size_t i = 0; i < m_windows.count(); ++i) {
+        const auto in = m_windows.info(i);
+        WindowsPanel::Row r;
+        r.name = in.title.empty() ? in.exe : in.title;
+        r.detail = status(in);
+        r.pinned = in.pinned;
+        r.present = in.present && in.onDesktop && !in.failed;
+        s.rows.push_back(r);
+    }
+    for (const auto& w : m_windows.openWindows()) {
+        s.open.push_back({w.title, w.panel ? L"panel · " + w.exe : w.exe, m_windows.find(w.hwnd) >= 0});
+    }
+    if (m_windowsView == WindowsView::Window && m_windowPage < m_windows.count()) {
+        const auto in = m_windows.info(m_windowPage);
+        s.title = in.title.empty() ? in.exe : in.title;
+        s.detail = in.exe + L" · " + status(in);
+        s.present = in.present;
+        s.pinned = in.pinned;
+        s.anchor = in.anchor == WindowAnchor::Head ? 1 : 0;
+        s.opacity = in.opacity;
+    }
+
+    for (int pass = 0; pass < 2 && s.hover.control == WindowsControl::None; ++pass) {
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.active == (pass == 0) && r.onPanel && r.panelId == kSheetId) s.hover = m_windowsPanel.hitTest(r.panelU, r.panelV, s);
+        }
+    }
+    s.pressed = m_sheetHand >= 0 ? m_windowsPressed : WindowsHit{};
+    return s;
+}
+
+void Overlay::focusForInput(int window) {
+    const HWND hwnd = m_windows.hwnd(static_cast<size_t>(std::max(window, 0)));
+    if (!hwnd) return;
+    const HWND front = GetForegroundWindow();
+    if (front == hwnd) return;
+    // In a game, remember who has the keyboard (the game's window): it gets it back when the overlay hides.
+    if (m_otherAppPid != 0 && !m_focusReturn && front && m_windows.find(front) < 0) {
+        m_focusReturn = front;
+        LOG("windows: \"%ls\" gets the keyboard back when the overlay hides", windowTitle(front).c_str());
+    }
+    focusWindow(hwnd);
+}
+
+void Overlay::beforePointerInput(const HandRay& ray) {
+    if (ray.window >= 0) {
+        focusForInput(ray.window);
+        const HWND hwnd = m_windows.hwnd(static_cast<size_t>(ray.window));
+        if (hwnd && inputBlockedBy(hwnd)) noticeBlockedInput(hwnd, true);
+    } else {
+        // An administrator window in front makes Windows drop all our input, wherever it points: hand the
+        // foreground to the window under the laser (Windows allows that), unless that's the blocker itself.
+        const HWND front = GetForegroundWindow();
+        if (front && inputBlockedBy(front)) {
+            const HWND target = topLevelAt({std::lround(ray.pixelX), std::lround(ray.pixelY)});
+            if (target && target != front && !inputBlockedBy(target)) {
+                const bool ok = focusWindow(target);
+                LOG("pointer: \"%ls\" runs as administrator and blocked input; %ls \"%ls\"", windowTitle(front).c_str(),
+                    ok ? L"switched to" : L"couldn't switch to", windowTitle(target).c_str());
+            }
+        }
+    }
+    const HWND front = GetForegroundWindow();
+    if (front && inputBlockedBy(front)) {
+        const HWND under = topLevelAt({std::lround(ray.pixelX), std::lround(ray.pixelY)});
+        noticeBlockedInput(front, under == front);
+    }
+}
+
+void Overlay::noticeBlockedInput(HWND blocker, bool targetIsBlocker) {
+    std::wstring title = windowTitle(blocker);
+    if (title.empty()) title = L"A window";
+    m_noticeState.title = L"“" + title + L"” runs as administrator";
+    m_noticeState.detail =
+        targetIsBlocker
+            ? L"Windows doesn't let the overlay click or type in it. Use your mouse and keyboard for it, or click "
+              L"another window first."
+            : L"Windows blocks the overlay's mouse and keyboard while it's in front, and wouldn't switch away. Click "
+              L"another window with your mouse, or press Alt+Tab.";
+    if (m_frameNow >= m_noticeUntil) LOG("notice: %ls", m_noticeState.title.c_str());
+    m_noticeUntil = m_frameNow + 6.0;
+}
+
+void Overlay::returnFocusToGame() {
+    const HWND target = m_focusReturn;
+    m_focusReturn = nullptr;
+    if (!target || m_otherAppPid == 0 || !IsWindow(target) || GetForegroundWindow() == target) return;
+    const bool ok = focusWindow(target);
+    LOG("windows: keyboard back to \"%ls\"%s", windowTitle(target).c_str(), ok ? "" : " (Windows refused)");
+}
+
 // ---- Actions ---------------------------------------------------------------------------------------------
 
 void Overlay::toggleRecording() {
@@ -1252,6 +1511,14 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
             pulse(h);
         } else if (r.panelId == kSheetId && m_sheetHand < 0) {
             SettingsHit hit;
+            if (m_sheetShown == Sheet::Windows) {
+                const WindowsHit wh = m_windowsPanel.hitTest(r.panelU, r.panelV, windowsState());
+                if (wh.control == WindowsControl::None) continue;
+                m_sheetHand = h;
+                m_windowsPressed = wh;
+                pulse(h);
+                continue;
+            }
             if (m_sheetShown == Sheet::Widgets) {
                 const WidgetsHit wh = m_widgetsPanel.hitTest(r.panelU, r.panelV, widgetsState());
                 if (wh.control == WidgetsControl::None) continue;
@@ -1293,6 +1560,7 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
                         openSheet(Sheet::None);
                         launchRoomSetup();
                         break;
+                    case PanelElement::Windows: openSheet(m_sheet == Sheet::Windows ? Sheet::None : Sheet::Windows); break;
                     case PanelElement::Widgets: openSheet(m_sheet == Sheet::Widgets ? Sheet::None : Sheet::Widgets); break;
                     case PanelElement::Settings:
                         if (m_settingsTab == SettingsTab::Game) setSettingsTab(SettingsTab::Quality);
@@ -1308,7 +1576,16 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
 
     if (m_sheetHand >= 0) {
         const HandRay& r = m_pointer.ray(m_sheetHand);
-        if (m_sheetShown == Sheet::Widgets) {
+        if (m_sheetShown == Sheet::Windows) {
+            if (r.triggerReleased || !r.pressed) {
+                const WindowsHit pressed = m_windowsPressed;
+                const bool stillOn = r.onPanel && r.panelId == kSheetId &&
+                                     m_windowsPanel.hitTest(r.panelU, r.panelV, windowsState()) == pressed;
+                m_sheetHand = -1;
+                m_windowsPressed = {};
+                if (stillOn) activateWindows(pressed);
+            }
+        } else if (m_sheetShown == Sheet::Widgets) {
             if (r.triggerReleased || !r.pressed) {
                 const WidgetsHit pressed = m_widgetsPressed;
                 const bool stillOn = r.onPanel && r.panelId == kSheetId &&
@@ -1415,6 +1692,18 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
         }
         if (scroll != 0) m_widgetsScroll = std::clamp(m_widgetsScroll + scroll, 0.0f, WidgetsPanel::maxScroll(widgetsState()));
     }
+    // ...the Windows sheet's lists...
+    if (sheet.enabled && m_sheetShown == Sheet::Windows) {
+        float scroll = 0;
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.onPanel && r.panelId == kSheetId) {
+                const float y = input.JoyStick[h].y;
+                if (std::fabs(y) > 0.2f) scroll -= y * 1000.0f * dt;
+            }
+        }
+        if (scroll != 0) m_windowsScroll = std::clamp(m_windowsScroll + scroll, 0.0f, WindowsPanel::maxScroll(windowsState()));
+    }
     // ...and the profile list.
     const bool settingsOpen = sheet.enabled && m_sheetShown == Sheet::Settings;
     if (settingsOpen && m_settingsTab == SettingsTab::Quality && m_qualityView == QualityView::Profiles) {
@@ -1476,6 +1765,7 @@ void Overlay::updateKeyboardInput(const PanelTarget& keyboard, const pvrInputSta
                 continue;
             }
             m_keys.setHandKey(h, key, now);
+            if (const HWND front = GetForegroundWindow(); front && inputBlockedBy(front)) noticeBlockedInput(front, true);
         } else if (m_keys.handKey(h) >= 0 && (r.triggerReleased || !r.pressed)) {
             // Let go wherever the laser is by then, like lifting a finger; let go of a modifier over
             // another key and that key is typed with it (one-shot Shift).
@@ -1674,6 +1964,7 @@ Panel::State Overlay::panelState() const {
     }
     s.pressed = m_panelPressed;
     s.widgetsOpen = m_sheet == Sheet::Widgets;
+    s.windowsOpen = m_sheet == Sheet::Windows;
     s.gamesOpen = m_sheet == Sheet::Games;
     s.settingsOpen = m_sheet == Sheet::Settings;
     s.theaterOn = m_theater;
@@ -2067,7 +2358,28 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
         openSheet(arg == "games"      ? Sheet::Games
                   : arg == "settings" ? Sheet::Settings
                   : arg == "widgets"  ? Sheet::Widgets
+                  : arg == "windows"  ? Sheet::Windows
                                       : Sheet::None);
+    } else if (cmd == "windows-tab") {
+        activateWindows({arg == "open" ? WindowsControl::TabOpen : WindowsControl::TabAdded});
+    } else if (cmd == "window-page") {
+        openWindowPage(static_cast<size_t>(std::atoi(arg.c_str())));
+    } else if (cmd == "window-add") {
+        // window-add <part of the title>: the first open window whose title contains it
+        m_windows.refreshOpenWindows();
+        const std::wstring part(arg.begin(), arg.end());
+        bool found = false;
+        for (const auto& w : m_windows.openWindows()) {
+            if (part.empty() || w.title.find(part) == std::wstring::npos) continue;
+            LOG("dev: adding \"%ls\" -> %d", w.title.c_str(), m_windows.add(w.hwnd));
+            found = true;
+            break;
+        }
+        if (!found) LOG("dev command: no open window titled like \"%s\"", arg.c_str());
+    } else if (cmd == "window-pin") {
+        // window-pin <row> on|off
+        const int row = std::atoi(arg.c_str());
+        if (row >= 0 && static_cast<size_t>(row) < m_windows.count()) m_windows.setPinned(row, arg.find(" on") != std::string::npos);
     } else if (cmd == "widgets-tab") {
         activateWidgets({arg == "presets"   ? WidgetsControl::TabPresets
                          : arg == "plugins" ? WidgetsControl::TabPlugins
@@ -2167,6 +2479,7 @@ int Overlay::run() {
     pvrLayerQuad panelQuad{};
     pvrLayerQuad gamesQuad{};
     pvrLayerQuad keyboardQuad{};
+    pvrLayerQuad noticeQuad{};
     const double runStart = pvr_getTimeSeconds(m_env);
     pvrLayerEyeFov contentLayer{};
     std::vector<TexturedQuad> contentQuads;
@@ -2201,6 +2514,7 @@ int Overlay::run() {
         }
 
         const double now = pvr_getTimeSeconds(m_env);
+        m_frameNow = now;
         const float dt = static_cast<float>(std::clamp(now - lastTime, 0.0, 0.1));
         lastTime = now;
         updateIdle(now, m_wasMounted);
@@ -2325,18 +2639,22 @@ int Overlay::run() {
             m_widgets.update(wf);
         }
 
+        // Screens taking part (theater: primary only), laid out like Windows arranges them.
+        std::vector<size_t> shown;
+        std::vector<MonitorRect> rects;
+        for (size_t i = 0; i < m_screens.size(); ++i) {
+            if (!screenShown(i)) continue;
+            shown.push_back(i);
+            rects.push_back(m_screens[i].info.rect);
+        }
+        const auto placements = computeLayout(rects, effectiveLayout());
+
+        // Windows shown in VR: captures, placement, images. Their layers go in right after the screens.
+        updateWindows(now, dt, headPose, (tracking.HeadPose.StatusFlags & pvrStatus_OrientationTracked) != 0, placements,
+                      shown, arrangingNow);
+
         if (m_visible && m_anchorValid) {
             copyFreshFrames();
-
-            // Screens taking part (theater: primary only), laid out like Windows arranges them.
-            std::vector<size_t> shown;
-            std::vector<MonitorRect> rects;
-            for (size_t i = 0; i < m_screens.size(); ++i) {
-                if (!screenShown(i)) continue;
-                shown.push_back(i);
-                rects.push_back(m_screens[i].info.rect);
-            }
-            const auto placements = computeLayout(rects, effectiveLayout());
 
             quads.reserve(shown.size());
             for (size_t k = 0; k < shown.size() && !arrangingNow; ++k) {  // screens step aside while arranging widgets
@@ -2357,6 +2675,9 @@ int Overlay::run() {
             if (!recordMode) {
                 for (const auto& q : quads) layerPtrs.push_back(&q.Header);
             }
+            // Windows in VR take the mouse like the screens (after them: indices up to `monitors` are monitors).
+            const size_t monitors = targets.size();
+            if (m_windowsOk) m_windows.screenTargets(targets);
 
             // UI: the toolbar below the screens, and the sheet (Games / Settings) that slides up above it.
             if (m_sheetShown == Sheet::Games) {
@@ -2372,16 +2693,26 @@ int Overlay::run() {
             const PanelTarget keyboard = computeKeyboardTarget(toolbar);
             std::vector<PanelTarget> uiTargets{toolbar, sheet, keyboard};
             if (arrangingNow) m_widgets.targets(uiTargets);
+            if (m_windowsOk && !arrangingNow) m_windows.panelTargets(uiTargets);
+            // A hand holding a window doesn't move the cursor, click or scroll meanwhile.
+            for (int h = 0; h < 2; ++h) m_pointer.setBusy(h, m_windowsOk && m_windows.grabbing(h));
             const auto adjust =
                 m_pointer.update(tracking, input, targets, uiTargets, dt, [this](int hand) { pulse(hand); });
             if (arrangingNow) {
                 const HandRay rays[2] = {m_pointer.ray(0), m_pointer.ray(1)};
                 m_widgets.handleArranging(rays, input, headPose, dt, [this](int hand) { pulse(hand); });
             } else {
+                if (m_windowsOk) {
+                    const HandRay rays[2] = {m_pointer.ray(0), m_pointer.ray(1)};
+                    const std::vector<ScreenTarget> monitorTargets(targets.begin(), targets.begin() + monitors);
+                    const auto action = m_windows.handleInput(rays, input, monitorTargets, [this](int hand) { pulse(hand); });
+                    if (action.kind == WindowHost::Action::Kind::OpenPage) openWindowPage(action.window);
+                }
                 applyLayoutAdjust(adjust, dt, now);
             }
             updateUi(sheet, input, tracking.HeadPose.ThePose, dt, now);
             updateKeyboardInput(keyboard, input, now);
+            const PanelTarget notice = computeNoticeTarget(toolbar);  // after input: it may have just been raised
 
             auto pushQuad = [&](pvrLayerQuad& quad, pvrTextureSwapChain chain, int w, int h, const PanelTarget& t) {
                 quad = {};
@@ -2394,6 +2725,7 @@ int Overlay::run() {
             };
             const bool toolbarReady = toolbar.enabled && m_panel.update(panelState());
             const bool keyboardReady = keyboard.enabled && m_keyboardPanel.update(keyboardState());
+            const bool noticeReady = notice.enabled && m_notice.update(m_noticeState);
             bool sheetReady = false;
             pvrTextureSwapChain sheetChain = nullptr;
             ID3D11ShaderResourceView* sheetSrv = nullptr;
@@ -2409,11 +2741,21 @@ int Overlay::run() {
                 sheetReady = m_widgetsPanel.update(widgetsState());
                 sheetChain = m_widgetsPanel.chain();
                 sheetSrv = m_widgetsPanel.srv();
+            } else if (sheet.enabled && m_sheetShown == Sheet::Windows) {
+                sheetReady = m_windowsPanel.update(windowsState());
+                sheetChain = m_windowsPanel.chain();
+                sheetSrv = m_windowsPanel.srv();
             }
+            m_windowGroup.layers.clear();
+            if (m_windowsOk) m_windows.layers(m_windowGroup.layers);
             if (!recordMode) {
-                pushWidgetLayers(layerPtrs, 5, tracking.HeadPose.ThePose, now);  // + toolbar, sheet, keyboard, lasers, FPS
+                // + toolbar, sheet, notice, keyboard, lasers, FPS. Windows and widgets don't show together
+                // (widgets being arranged push the windows aside).
+                pushLayerGroup(m_windowGroup, "windows", layerPtrs, 6, tracking.HeadPose.ThePose, now);
+                pushWidgetLayers(layerPtrs, 6, tracking.HeadPose.ThePose, now);
                 if (toolbarReady) pushQuad(panelQuad, m_panel.chain(), Panel::kWidth, Panel::kHeight, toolbar);
                 if (sheetReady) pushQuad(gamesQuad, sheetChain, GamesPanel::kWidth, GamesPanel::kHeight, sheet);
+                if (noticeReady) pushQuad(noticeQuad, m_notice.chain(), NoticePanel::kWidth, NoticePanel::kHeight, notice);
                 if (keyboardReady) {
                     pushQuad(keyboardQuad, m_keyboardPanel.chain(), KeyboardPanel::kWidth, KeyboardPanel::kHeight, keyboard);
                 }
@@ -2425,12 +2767,14 @@ int Overlay::run() {
                         contentQuads.push_back({targets[k].pose, targets[k].widthM, targets[k].heightM, srv.get()});
                     }
                 }
-                m_widgetLayers.clear();
-                if (m_widgetsOk) m_widgets.layers(m_widgetLayers);
-                for (const auto& w : m_widgetLayers) contentQuads.push_back({w.worldPose, w.widthM, w.heightM, w.srv});
+                for (const auto& w : m_windowGroup.layers) contentQuads.push_back({w.worldPose, w.widthM, w.heightM, w.srv});
+                m_widgetGroup.layers.clear();
+                if (m_widgetsOk) m_widgets.layers(m_widgetGroup.layers);
+                for (const auto& w : m_widgetGroup.layers) contentQuads.push_back({w.worldPose, w.widthM, w.heightM, w.srv});
                 // Panels are closer than the screens, so drawing them last keeps the order right.
                 if (toolbarReady) contentQuads.push_back({toolbar.pose, toolbar.widthM, toolbar.heightM, m_panel.srv()});
                 if (sheetReady) contentQuads.push_back({sheet.pose, sheet.widthM, sheet.heightM, sheetSrv});
+                if (noticeReady) contentQuads.push_back({notice.pose, notice.widthM, notice.heightM, m_notice.srv()});
                 if (keyboardReady) {
                     contentQuads.push_back({keyboard.pose, keyboard.widthM, keyboard.heightM, m_keyboardPanel.srv()});
                 }
@@ -2445,14 +2789,20 @@ int Overlay::run() {
             meshes.clear();
             buildPointerVisuals(ribbons, dots, meshes);
             if (arrangingNow) m_widgets.outlines(ribbons);
+            if (m_windowsOk && !arrangingNow) m_windows.outlines(ribbons);
             if (m_eyeLayerOk &&
                 m_eyeLayer.renderPrimitives(tracking.HeadPose.ThePose, now, ribbons, dots, meshes, pointerLayer)) {
                 layerPtrs.push_back(&pointerLayer.Header);
             }
         }
 
-        // Over a game (screens hidden): the widgets, under the FPS counter.
-        if (!(m_visible && m_anchorValid)) pushWidgetLayers(layerPtrs, 1, tracking.HeadPose.ThePose, now);
+        // Over a game (screens hidden): pinned windows and the widgets, under the FPS counter.
+        if (!(m_visible && m_anchorValid)) {
+            m_windowGroup.layers.clear();
+            if (m_windowsOk) m_windows.layers(m_windowGroup.layers);
+            pushLayerGroup(m_windowGroup, "windows", layerPtrs, 2, tracking.HeadPose.ThePose, now);  // + widgets, FPS
+            pushWidgetLayers(layerPtrs, 1, tracking.HeadPose.ThePose, now);
+        }
 
         // FPS counter on top of everything, ours and the game's. Head-locked: the pose is relative to the head.
         if (wantFpsHud()) {

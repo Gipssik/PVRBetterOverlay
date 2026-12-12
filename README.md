@@ -17,6 +17,11 @@ like the original, draws it over games and sends the home button to it.
 
 - **Every monitor at once**, each one sharp: each screen is its own compositor layer, sampled straight
   from the desktop pixels. Sizes and positions match Windows' arrangement; curved (wraps around you) or flat.
+- **Single windows next to your screens**: show Discord, a browser, OBS or any other window on its own,
+  beside the screens, and move and resize it with the laser. It shows even while it's covered on the desktop,
+  and clicking it brings it to the front. **Pin** it to keep it over your games, in place or with your head;
+  set its opacity. Grip + trigger on a window on a monitor pulls it out. Windows are remembered and come back
+  when their app opens them again.
 - **Mouse with your controllers**: point and pull the trigger to click and drag, stick to scroll, B / Y
   for right click. The physical mouse keeps working alongside.
 - **Virtual keyboard**: a full keyboard below the toolbar. Keys can be held with the trigger or latched with
@@ -59,6 +64,8 @@ like the original, draws it over games and sends the home button to it.
 | ![Settings sheet, Display tab](docs/screenshots/settings.jpg) | ![Theater mode: one large screen, dimmed scenery](docs/screenshots/theater.jpg) |
 | **Sim racing widgets in Le Mans Ultimate: radar, lap times, fuel, tyres, damage** | **Relative and standings by the A-pillar** |
 | ![Le Mans Ultimate cockpit with the radar over the track and lap times, fuel / energy, tyres and damage widgets by the dashboard](docs/screenshots/racing.jpg) | ![Le Mans Ultimate cockpit with the relative widget above the A-pillar](docs/screenshots/racing-relative.jpg) |
+| **OBS's undocked chat beside the screens, added from the Windows sheet** | **A window's settings: over games, where it stays, opacity** |
+| ![OBS's chat window in VR to the left of the screens, with its bar and corner handles, and the Windows sheet's Add a window tab](docs/screenshots/windows.jpg) | ![A window's page in the Windows sheet: over games, in place or with your head, opacity, reset position, show on desktop, remove](docs/screenshots/window-settings.jpg) |
 | **Widgets sheet in the game** | **A widget's settings** |
 | ![Widgets sheet over the game: each widget's switch and where it stays](docs/screenshots/widgets.jpg) | ![Inputs widget settings: stays, opacity, locked, pedals, steering, clutch](docs/screenshots/widget-settings.jpg) |
 
@@ -112,13 +119,15 @@ Prefer PowerShell? `install.ps1` / `uninstall.ps1` in an administrator PowerShel
 | Stick | scroll (vertical and horizontal) |
 | Grip + stick up / down | scale all screens together |
 | Grip + stick left / right | move the screens closer / farther |
+| Grip + trigger on a window on a monitor | pull it out into VR as a window of its own, held by that hand (an undocked panel comes alone) |
+| Grip + trigger on a window in VR | move it (like holding its bar) |
 
 The hand that last pulled its trigger drives the cursor. Moving the physical mouse hands the cursor back
 to it (the laser dims); the controller takes over again when you turn it more than ~4° or click with it.
 The screens come back automatically when a game exits.
 
 **Toolbar** (below the screens): **Games** · **Theater** · **Passthrough** · **Keyboard** | **Screenshot** ·
-**Record** | **Calibrate** · **Widgets** · **Settings**, and a clock.
+**Record** | **Calibrate** · **Windows** · **Widgets** · **Settings**, and a clock.
 
 - **Games** slides up the library: point + trigger on a cover launches it, the stick scrolls.
 - **Theater**: only the primary screen, bigger and farther away (its own size and distance).
@@ -135,13 +144,36 @@ The screens come back automatically when a game exits.
   - latched keys are let go when the keyboard closes (**Hide** key or the toolbar button) or the overlay
     hides, so nothing stays stuck in Windows. Keys go to the focused window, like a real keyboard.
     While an administrator window (Task Manager, an elevated terminal) is in front, Windows blocks both
-    the keys and the controller cursor; click another window with the physical mouse. The overlay logs
-    `pointer: Windows blocks moving the cursor` when that happens.
+    the keys and the controller cursor (UIPI). Clicking or scrolling anywhere else with the laser hands the
+    foreground to the window there first, so everything works again; the administrator window itself can't
+    be used from VR (the overlay runs without administrator rights), and a notice above the toolbar says so.
+    If Windows won't switch away either (right after typing in that window), click another window with the
+    physical mouse or press Alt+Tab.
 - **Passthrough**: the camera view behind the screens. In a game it replaces the game's view while the
   overlay is shown; hiding the overlay brings the game back.
 - **Screenshot**: right-eye PNG to `Pictures\PVRBetterOverlay`. **Record**: MP4 to `Videos\PVRBetterOverlay`.
 - **Calibrate**: opens Pimax's room setup (PVRGuardian). Its first screen has **Quick mode** (stand / sit,
   area size, touch the floor) and Custom mode.
+- **Windows**: desktop windows shown in VR on their own. *Add a window* lists the windows open on the PC, also an
+  app's undocked panels (like OBS's chat, marked *panel*); picking one puts it beside the screens (a minimized
+  one is restored first). *In VR* lists the ones added, each with
+  its pin switch, and a window's page (also the gear on its bar) has:
+  - **Over games**: a pinned window also shows while the overlay is hidden, over games (it can't be clicked
+    then; press Home to use it);
+  - **Stays**: *In place* (relative to where you last recentered, like the screens) or *With your head*;
+  - **Opacity**, **Reset position**, **Show on desktop** (restores it and brings it to the front) and **Remove
+    from VR** (the app keeps running).
+
+  While the overlay is shown, a window in VR works like a screen: the laser moves the Windows cursor over it,
+  the trigger clicks, B right-clicks and the stick scrolls; it's brought to the front on the desktop first,
+  since another window may cover it there (a window that hangs off the screens is moved onto them, or the
+  cursor couldn't reach that part). Pointing at a window shows its **bar** underneath: hold the trigger on its
+  title to move the window (while holding, the stick changes its size up / down and distance left / right),
+  pin, settings, remove; **drag a corner** to resize it. Windows always show over the screens, and the laser
+  takes them there too, even when one was pushed farther away than the screens. In a game, clicking a window takes the keyboard from
+  the game, so the game gets it back when you hide the overlay with Home. Windows that close keep their spot
+  and come back when their app opens them again (same exe and window class; the title too, unless it's the
+  app's only window; a panel always needs its title, so OBS's chat never takes OBS's main window).
 - **Widgets** shows the widgets in place of the screens so you can arrange them: point at one and hold the
   trigger to move it; while holding, the stick changes its size (up / down) and distance (left / right).
   Drag a corner to resize it; **Reset size** on a resized widget puts the default size back.
@@ -196,6 +228,7 @@ log is `overlay.log` in the same folder; please attach it to bug reports.
 | `update_check` | 1 | check GitHub for new releases in the background |
 | `update_skipped` | — | the release version "Skip this version" was pressed for |
 
+The windows shown in VR (which ones, where, pinned, opacity) are in `windows.json` in the same folder.
 Widget presets, plugins and racing data (best laps, fuel per lap) are in the same folder, under
 `widgets`, `plugins` and `sim`; see [docs/plugins.md](docs/plugins.md#files).
 
@@ -243,6 +276,7 @@ Diagnostics that don't need the headset on:
 
 ```powershell
 build\Release\pi_overlay.exe --test-capture <dir>          # BMP per monitor + logged layout
+build\Release\pi_overlay.exe --test-windows <dir> [title] # windows that can be added (logged) + BMP of a few
 build\Release\pi_overlay.exe --probe                       # connect to the runtime, log what it reports
 build\Release\pi_overlay.exe --preview-environment <dir>   # render the environment to env_*.bmp
 build\Release\pi_overlay.exe --preview-panel <dir>         # render the toolbar and sheets to *.bmp
@@ -263,7 +297,7 @@ above were taken): write commands, one per line, to `%LOCALAPPDATA%\PVRBetterOve
 ```
 awake on            keep the display from turning off     controllers off    hide controllers and lasers
 recenter full       face the screens squarely             layout 1.7 1.45    primary width / distance (saved)
-sheet games         games | settings | widgets | none     tab headset        display | headset | quality | audio | updates | tips
+sheet games         games | settings | widgets | windows | none     tab headset        display | headset | quality | audio | updates | tips
 quality-view new    main | profiles | new                 game-settings 3    a game's settings page (tile index)
 theater on          on | off                              show on            on | off
 screenshot          right-eye PNG                         record-test        silent 5 s recording
@@ -271,6 +305,9 @@ passthrough         toggle                                keyboard on        on 
 update-check        check GitHub now                      volume [0-100|mute|unmute]   headset volume (logged)
 widgets-tab presets widgets | presets | plugins           widget-page 2      a widget's page (row index)
 widget radar on     a widget on / off (id or plugin/id)   widget-style float minimal | broadcast | instrument | float
+sheet windows       the Windows sheet                     windows-tab open   added | open
+window-add Discord  add the first window titled like it   window-page 0      a window's page (row index)
+window-pin 0 on     pin / unpin a window (row index)
 preset Default      switch widget preset                  preset-new         name a new preset
 ```
 
@@ -299,6 +336,17 @@ along its velocity between samples), with the struct layout and the relative / r
 [TinyPedal](https://github.com/TinyPedal/TinyPedal)'s `pyLMUSharedMemory`. External plugins run in a job
 object and hand over frames through named shared memory with a sequence counter
 ([docs/plugins.md](docs/plugins.md)).
+
+**Windows in VR** are captured one by one (`GraphicsCaptureItem` for the window, so they show while covered or
+on another monitor) and drawn with Direct2D into their own quad layers, with the window's rounded corners
+cut out (the capture's alpha is ignored: GDI windows leave it at zero) and its opacity. A window that changes
+size keeps its swapchain until the new size has held for 0.3 s, so resizing it on the desktop doesn't remake
+swapchains every frame. For input they are screen targets like the monitors, mapped to the window's visible
+bounds (`DWMWA_EXTENDED_FRAME_BOUNDS`); before a click or scroll the overlay brings the window to the front
+(`SetForegroundWindow`, then `AttachThreadInput`, then a lone Alt tap, the usual ways to get Windows' permission)
+and, in a game, remembers the game's window to give the focus back when the overlay hides. While recording or taking a
+screenshot they go into the eye-buffer layer with the screens and widgets (Pimax's capture misplaces quad
+layers), from a mipmapped copy so big windows drawn small don't shimmer.
 
 ### Built on Pimax's own tools
 

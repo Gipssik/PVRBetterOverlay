@@ -6,6 +6,7 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <locale.h>
 #include <filesystem>
 #include <mutex>
 
@@ -54,7 +55,14 @@ void logf(const char* fmt, ...) {
     char message[2048];
     va_list args;
     va_start(args, fmt);
-    vsnprintf(message, sizeof message, fmt, args);
+    // %ls arguments (window titles, game names) as UTF-8: in the default "C" locale, a character outside ASCII
+    // makes the conversion fail and the whole line would be lost.
+    static const _locale_t utf8 = _create_locale(LC_ALL, ".UTF-8");
+    if (utf8) {
+        _vsnprintf_s_l(message, sizeof message, _TRUNCATE, fmt, utf8, args);
+    } else {
+        vsnprintf(message, sizeof message, fmt, args);
+    }
     va_end(args);
 
     SYSTEMTIME t;

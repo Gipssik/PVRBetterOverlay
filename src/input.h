@@ -8,12 +8,15 @@
 //   stick                   scroll (vertical + horizontal)
 //   grip + stick up/down    scale all screens together (the panel slider does the same)
 //   grip + stick left/right move screens closer / farther
+//   grip + trigger          no click: the overlay uses it to grab windows (HandRay::grip)
 //
 // The hand that last pulled its trigger is the active hand. It only drives the cursor while it
 // "owns" it: moving the physical mouse hands the cursor back to the mouse, and the controller
 // takes it again once it is moved noticeably or clicks.
 //
 // Rays that land on the control panel don't touch Windows; the overlay handles those via HandRay.
+// Windows shown in VR are screen targets too, mapped to where the window is on the desktop; before a click
+// or scroll lands on one, the window input handler brings it to the front (it may be covered on the desktop).
 
 #include <windows.h>
 
@@ -29,7 +32,11 @@ struct ScreenTarget {
     Pose pose;  // world (tracking) space
     float widthM = 0;
     float heightM = 0;
-    MonitorRect rect;
+    MonitorRect rect;  // desktop pixels it shows
+    int window = -1;   // a window shown in VR (the overlay's index), or -1 for a monitor
+    // Drawing order: the ray takes what's drawn on top where it points, not what's nearest (a window moved
+    // behind the screens still shows over them). Nearest wins within a layer. Monitors 0, windows above.
+    int layer = 0;
 };
 
 struct PanelTarget {
@@ -38,6 +45,8 @@ struct PanelTarget {
     Pose pose;  // world space
     float widthM = 0;
     float heightM = 0;
+    int layer = kUiLayer;  // drawing order, like ScreenTarget::layer: toolbar, sheet and keyboard are on top
+    static constexpr int kUiLayer = 1 << 20;
 };
 
 struct LayoutAdjust {
@@ -56,12 +65,14 @@ struct HandRay {
     int panelId = -1;              // which one, when onPanel
     Vec3 point;                    // hit point on the screen or panel
     float pixelX = 0, pixelY = 0;  // desktop pixel under the ray when hit
+    int window = -1;               // when hit: the window shown in VR it is on (-1 = a monitor)
     float panelU = 0, panelV = 0;  // 0..1 across the panel when onPanel
     bool active = false;           // the hand that drives the cursor
     bool ownsCursor = false;       // active hand currently has the cursor (not the physical mouse)
     bool pressed = false;          // trigger held
     bool triggerPressed = false;   // trigger went down this frame
     bool triggerReleased = false;  // trigger went up this frame
+    bool grip = false;             // grip held
 };
 
 class PointerInput {
@@ -77,6 +88,12 @@ public:
     // Release held mouse buttons and give the cursor back to the mouse, e.g. when the overlay hides.
     void releaseAll();
 
+    // A busy hand (holding a window) neither moves the cursor, clicks, scrolls nor changes the layout.
+    void setBusy(int hand, bool busy) { m_busy[hand] = busy; }
+    // Called right before a click or scroll goes to the desktop (a monitor or a window shown in VR: ray.window),
+    // to bring the right window to the front first. The cursor is put back under the laser afterwards.
+    void setBeforeInputHandler(std::function<void(const HandRay&)> handler) { m_beforeInput = std::move(handler); }
+
 private:
     HandRay castRay(int hand, const pvrTrackingState& tracking, const std::vector<ScreenTarget>& screens,
                     const std::vector<PanelTarget>& panels) const;
@@ -86,6 +103,8 @@ private:
     float m_smoothing = 0.5f;
     int m_activeHand = 1;
     HandRay m_rays[2];
+    bool m_busy[2] = {};
+    std::function<void(const HandRay&)> m_beforeInput;
     bool m_triggerHeld[2] = {};
     bool m_secondaryHeld[2] = {};
     bool m_leftDown = false;
