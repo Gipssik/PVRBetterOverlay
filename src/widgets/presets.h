@@ -1,8 +1,9 @@
 #pragma once
 
-// Widget presets: which widgets are on, where they are, how they look. Saved as JSON, one file per preset in
-// %LOCALAPPDATA%\PVRBetterOverlay\widgets\presets, plus widgets\widgets.json for the active preset and which
-// plugins are on. The format is documented in docs/plugins.md.
+// Widget presets: each plugin has its own. A preset says which of the plugin's widgets are on, where they are,
+// how they look (theme) and the plugin's settings. Saved as JSON, one file per preset in
+// %LOCALAPPDATA%\PVRBetterOverlay\widgets\presets\<plugin id>, plus widgets\widgets.json for each plugin's
+// active preset and which plugins are on. The format is documented in docs/plugins.md.
 
 #include <map>
 #include <string>
@@ -10,11 +11,12 @@
 
 #include "vrmath.h"
 #include "widgets/canvas.h"
+#include "widgets/widget.h"
 
 namespace pd::widgets {
 
 enum class Anchor {
-    World,  // stays where it was put (in the cockpit), relative to the recentered seat position
+    World,  // stays where it was put, relative to the recentered pose
     Head,   // follows the head, like the FPS counter
 };
 
@@ -34,25 +36,37 @@ inline constexpr int kOpacityCount = 4;
 
 struct Preset {
     std::wstring name;
-    Style style = Style::Minimal;
+    Style style = Style::Standard;
+    bool transparent = false;   // the theme without its panels: content floats over the game
     bool gazeDim = false;       // fade widgets you aren't looking at
     std::wstring game;          // exe name (lower case) this preset switches on for; empty = none
-    std::map<std::string, Placement> widgets;  // "plugin/widget" -> placement
+    std::map<std::string, Placement> widgets;  // widget id -> placement
+    std::map<std::string, int> settings;       // the plugin's setting key -> chosen index
 };
 
 std::string presetToJson(const Preset& preset);
 bool presetFromJson(const std::string& json, Preset& preset);
 
+// Presets from before plugins had their own held every plugin's widgets ("plugin/widget" keys): one preset per
+// plugin found in it, with the same name, theme and game.
+std::map<std::string, Preset> splitLegacyPreset(const Preset& preset);
+
 // The file name for a preset name (no path separators or reserved characters).
 std::wstring presetFileName(const std::wstring& name);
 
-// widgets.json: the active preset and which plugins are switched on.
+// widgets.json: each plugin's active preset and which plugins are switched on.
 struct WidgetState {
-    std::wstring activePreset;
-    std::map<std::string, bool> pluginsEnabled;  // plugin id -> on (missing: its default)
+    std::map<std::string, std::wstring> activePresets;  // plugin id -> preset name
+    std::map<std::string, bool> pluginsEnabled;         // plugin id -> on (missing: its default)
+    std::wstring legacyActivePreset;                    // from before per-plugin presets (read only)
 };
 std::string stateToJson(const WidgetState& state);
 bool stateFromJson(const std::string& json, WidgetState& state);
+
+// What an external plugin reads from PVRBO_SETTINGS_FILE: its active preset's theme, its settings and each
+// widget's options (index and text of each choice).
+std::string pluginSettingsJson(const std::string& pluginId, const Preset& preset, const std::vector<OptionDef>& settings,
+                               const std::vector<WidgetInfo>& widgets);
 
 std::string readTextFile(const std::wstring& path);
 bool writeTextFile(const std::wstring& path, const std::string& text);  // via a temp file, then renamed

@@ -40,6 +40,9 @@ int runExtractFrames(const std::wstring& video, const std::wstring& outDir);
 
 // Connects to the Pimax runtime as a regular client, logs what it reports, and exits.
 int runProbe();
+// --test-system: samples the hardware (System widgets) and reads the controller batteries from Pimax Play's
+// log for a few seconds, logging what it finds. Needs no headset and doesn't touch the runtime.
+int runSystemTest();
 // Read-only dump of Pimax service settings and profiles.
 int runServiceProbe(const std::wstring& outFile);
 

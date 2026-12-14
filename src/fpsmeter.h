@@ -1,13 +1,12 @@
 #pragma once
 
-// The FPS counter's arithmetic, kept free of Windows and PVR so it can be unit tested:
-// frame counters -> frames per second, the counter's color, and where its head-locked quad sits.
+// Frame rate arithmetic for the System widgets, kept free of Windows and PVR so it can be unit tested:
+// frame counters -> frames per second, the counter's color, and the last minute of frame rates behind the
+// frame time graph and the stability numbers.
 
 #include <deque>
 #include <optional>
 #include <utility>
-
-#include "vrmath.h"
 
 namespace pd {
 
@@ -32,17 +31,41 @@ private:
 // Smoothing takes over), 2 bad. Refresh <= 0 (unknown) counts as good.
 int fpsTone(double fps, double refreshHz);
 
-enum class FpsCorner { TopLeft = 0, TopRight = 1, BottomLeft = 2, BottomRight = 3 };
-inline constexpr int kFpsCornerCount = 4;
-inline constexpr int kFpsSizeCount = 3;  // small, medium, large
-
-struct HudPlacement {
-    Pose pose;  // relative to the head (a head-locked layer)
-    float widthM = 0, heightM = 0;
+// One frame rate reading.
+struct FpsPoint {
+    double t = 0;          // seconds
+    float fps = 0;         // <= 0: unknown (a gap in the graph)
+    bool smoothing = false;  // Smart Smoothing was running
 };
 
-// The counter's quad in a corner of the view: a fixed angle off center, parallel to the face.
-// `aspect` is the canvas height / width; `size` is 0 small .. 2 large.
-HudPlacement fpsHudPlacement(FpsCorner corner, int size, float aspect);
+// What the last stretch of readings adds up to.
+struct FpsSummary {
+    bool valid = false;
+    float average = 0;     // time-weighted
+    float low1 = 0;        // the 1% low: 99% of the time was at or above this
+    float minimum = 0;
+    float fullRate = 0;    // share of the time (0..1) at the headset's refresh rate (green)
+    float smoothing = 0;   // share of the time Smart Smoothing ran
+    double seconds = 0;    // how much time the readings cover
+};
+
+// The frame rate over the last `keepSeconds`, one reading at a time (a few per second).
+class FpsHistory {
+public:
+    explicit FpsHistory(double keepSeconds = 60) : m_keep(keepSeconds) {}
+
+    // A reading that goes back in time starts over; one at the same instant replaces the last.
+    void add(double now, float fps, bool smoothing);
+    void reset() { m_points.clear(); }
+    const std::deque<FpsPoint>& points() const { return m_points; }
+
+    // Over the readings of the last `windowSeconds` before `now`. Each reading counts for the time until the
+    // next one (the last until `now`, at most a second). Unknown readings don't count.
+    FpsSummary summary(double now, double windowSeconds, double refreshHz) const;
+
+private:
+    double m_keep;
+    std::deque<FpsPoint> m_points;
+};
 
 }  // namespace pd

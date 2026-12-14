@@ -37,15 +37,20 @@ like the original, draws it over games and sends the home button to it.
   Views, Center Rendering, Smart Smoothing; switch, save, revert, create and delete Pimax EVO profiles
   without taking the headset off.
 - **Settings in the headset**: screen size and distance, headset volume, Windows audio output / input.
-- **FPS counter**: frame rate and frame time in a corner of the view (you pick which one and the size), over
-  games too; green at the headset's refresh rate, yellow around half (Smart Smoothing, marked "SS"), red below.
+- **System widgets**: FPS and frame time (green at the headset's refresh rate, "SS" while Smart Smoothing
+  runs), a frame time graph, frame rate stability (average, 1% low, time at full rate), the headset's Pimax
+  settings, GPU (load, VRAM, temperature, clock, power, fan), CPU (load, busiest thread, clock), memory, a
+  one-line summary, a clock and the session time with a break reminder. They show whenever the screens are
+  hidden, in a game or not.
 - **Sim racing widgets over your game**: delta, lap times, relative, standings, fuel / energy, tyres,
   inputs, gear & revs, a proximity radar and damage for Le Mans Ultimate, ported from
   [TinyPedal](https://github.com/TinyPedal/TinyPedal). Grab them with the laser to place them in the cockpit
-  or pin them to your view, resize them by a corner; four themes (Minimal, Broadcast, Instrument, Float);
-  presets that switch with the game.
-- **Plugins**: other programs can add widgets (any language; they draw into shared memory). Import them
-  from Downloads, switch them on and off in the headset. See [docs/plugins.md](docs/plugins.md).
+  or pin them to your view, resize them by a corner; presets that switch with the game.
+- **Themes for the widgets**: Standard, Detailed (everything, compact), Large (the key numbers, big) and
+  Minimal (just the numbers), each with a panel or transparent.
+- **Plugins**: the widgets come in plugins, each with its own page (widgets, look, presets, settings).
+  Other programs can add plugins (any language; they draw into shared memory). Import them from
+  Downloads, switch them on and off in the headset. See [docs/plugins.md](docs/plugins.md).
 - **Calibrate**: Pimax's room setup and quick floor calibration.
 - **Environment**: calm "above the clouds" scenery while no game is running.
 - **Screen off when idle**: the headset display turns off after Pimax's timeout (2 min by default)
@@ -127,7 +132,8 @@ to it (the laser dims); the controller takes over again when you turn it more th
 The screens come back automatically when a game exits.
 
 **Toolbar** (below the screens): **Games** · **Theater** · **Passthrough** · **Keyboard** | **Screenshot** ·
-**Record** | **Calibrate** · **Windows** · **Widgets** · **Settings**, and a clock.
+**Record** | **Calibrate** · **Windows** · **Widgets** · **Settings**, and a clock with the controllers'
+batteries under it (as Pimax Play reports them, while it runs).
 
 - **Games** slides up the library: point + trigger on a cover launches it, the stick scrolls.
 - **Theater**: only the primary screen, bigger and farther away (its own size and distance).
@@ -174,13 +180,14 @@ The screens come back automatically when a game exits.
   the game, so the game gets it back when you hide the overlay with Home. Windows that close keep their spot
   and come back when their app opens them again (same exe and window class; the title too, unless it's the
   app's only window; a panel always needs its title, so OBS's chat never takes OBS's main window).
-- **Widgets** shows the widgets in place of the screens so you can arrange them: point at one and hold the
-  trigger to move it; while holding, the stick changes its size (up / down) and distance (left / right).
-  Drag a corner to resize it; **Reset size** on a resized widget puts the default size back.
-  Its tabs switch widgets on and off and set each one up (cockpit or head, opacity, lock, options), manage
-  presets (look, gaze dimming, the game a preset is for) and plugins (on / off, import, remove). Widgets
-  show over games while the overlay is hidden; racing ones only while you're on track. Details in
-  [docs/plugins.md](docs/plugins.md).
+- **Plugins** lists the plugins (Sim racing, System, imported ones) with a switch each, and **Import**.
+  A plugin's page shows its widgets in place of the screens so you can arrange them: point at one and hold
+  the trigger to move it; while holding, the stick changes its size (up / down) and distance (left /
+  right). Drag a corner to resize it; **Reset size** on a resized widget puts the default size back.
+  Its tabs switch widgets on and off and set each one up (in place or with your head, opacity, lock, options), pick
+  the look (theme, panel or transparent, gaze dimming), manage the plugin's presets (and the game each is
+  for), its settings, and remove an imported one. Widgets show while the overlay is hidden, in a game or
+  not; racing ones only while you're on track. Details in [docs/plugins.md](docs/plugins.md).
 - **Settings**:
   - *Display*: size and distance sliders (theater has its own), curved / flat, environment, recenter,
     room setup.
@@ -247,7 +254,8 @@ The screen-off timeout is Pimax's own setting (`screen_off_timeout_second` in
   the like; the common settings are in Settings > Headset / Quality), the gamepad-emulation mode,
   Pimax notifications, and the play-area boundary for native PVR / OpenXR apps (SteamVR games still get
   SteamVR's chaperone).
-- No controller battery levels: querying them through the runtime stalls Pimax's tracking for seconds.
+- Controller batteries come from Pimax Play's log, so they show only while Pimax Play runs (it normally does).
+- No CPU temperature: Windows can't read it without a kernel driver, and the overlay installs none.
 
 ## Building from source
 
@@ -278,6 +286,7 @@ Diagnostics that don't need the headset on:
 build\Release\pi_overlay.exe --test-capture <dir>          # BMP per monitor + logged layout
 build\Release\pi_overlay.exe --test-windows <dir> [title] # windows that can be added (logged) + BMP of a few
 build\Release\pi_overlay.exe --probe                       # connect to the runtime, log what it reports
+build\Release\pi_overlay.exe --test-system                 # log CPU / RAM / GPU samples and controller batteries
 build\Release\pi_overlay.exe --preview-environment <dir>   # render the environment to env_*.bmp
 build\Release\pi_overlay.exe --preview-panel <dir>         # render the toolbar and sheets to *.bmp
 build\Release\pi_overlay.exe --preview-widgets <dir>       # every widget with demo data, per look: widgets_*.bmp
@@ -303,12 +312,13 @@ theater on          on | off                              show on            on 
 screenshot          right-eye PNG                         record-test        silent 5 s recording
 passthrough         toggle                                keyboard on        on | off
 update-check        check GitHub now                      volume [0-100|mute|unmute]   headset volume (logged)
-widgets-tab presets widgets | presets | plugins           widget-page 2      a widget's page (row index)
-widget radar on     a widget on / off (id or plugin/id)   widget-style float minimal | broadcast | instrument | float
+plugin system look  a plugin's page: racing | system | <id>, tab widgets | look | presets | settings | about
+plugins             the Plugins sheet's list              widget-page 2      a widget's page (row index)
+widget radar on     a widget on / off (id or plugin/id)   widget-style large transparent   standard | detailed | large | minimal
 sheet windows       the Windows sheet                     windows-tab open   added | open
 window-add Discord  add the first window titled like it   window-page 0      a window's page (row index)
 window-pin 0 on     pin / unpin a window (row index)
-preset Default      switch widget preset                  preset-new         name a new preset
+preset Default      switch the open plugin's preset       preset-new         name a new preset
 ```
 
 ## How it works
@@ -330,7 +340,10 @@ Controllers use the real Crystal controller models from Pimax's SteamVR driver
 
 **Widgets** are quad layers too, one per widget (head-locked ones with `pvrLayerFlag_HeadLocked`), drawn
 with Direct2D only when their data changes. The runtime takes 16 layers per client; widgets past that
-share one eye-buffer layer. Racing data comes from Le Mans Ultimate's built-in shared memory (`LMU_Data`,
+share one eye-buffer layer. The System widgets read the frame rate, Smart Smoothing and GPU load from
+`pi_server` twice a second and Pimax's settings every 30 s, and only while one of them is shown; a thread of
+their own samples the CPU and RAM (Windows performance counters) and an NVIDIA GPU (NVML from the driver)
+once a second. Racing data comes from Le Mans Ultimate's built-in shared memory (`LMU_Data`,
 read-only, about 100 times a second; the radar takes every car's position from telemetry and moves it on
 along its velocity between samples), with the struct layout and the relative / radar math from
 [TinyPedal](https://github.com/TinyPedal/TinyPedal)'s `pyLMUSharedMemory`. External plugins run in a job
@@ -417,8 +430,12 @@ layers), from a mipmapped copy so big windows drawn small don't shimmer.
 - **Never query controller battery through the runtime** (`pvr_getTrackedDeviceIntProperty(...,
   BatteryPercent_int)`): every call stalled `pi_server`'s camera / IMU pipeline for up to ~10 s (server
   log: `HeadsetPutHmdImuData consume`, `timestamp jump`, `frameDone CLAMPED`), which lagged tracking and
-  the whole PC. The service snapshot (`PiService_GetHmdInfo`) has no controller data, and Pimax Play's
-  battery values come from a message queue shared with Pimax Play.
+  the whole PC. The service snapshot (`PiService_GetHmdInfo`) has no controller data. Pimax Play gets the
+  values over its own channel and logs them (`HMDData Changed` in `%APPDATA%\PimaxClient\logs\main.log`)
+  whenever one changes; the toolbar reads that file and nothing else.
+- **`pvrPerfStats` has no frames for the overlay's session** (`FrameStatsCount` is 0), so dropped frames and
+  latency aren't available. The System widgets use what Pimax's own overlay reads: `client_fps`,
+  `asw_active` / `asw_available` and `gpu_utilization` (`pvr_getIntConfig` / `pvr_getFloatConfig`).
 - **Replacing the overlay means owning its side jobs.** Headset sleep turned out to be one of them; it
   silently stopped working until the server logs showed that `display_blank` was never sent anymore.
 

@@ -18,7 +18,6 @@
 #include "PVR_API.h"
 #include "capture.h"
 #include "eyelayer.h"
-#include "fpshud.h"
 #include "games.h"
 #include "gamespanel.h"
 #include "keyboardpanel.h"
@@ -28,6 +27,10 @@
 #include "pimaxconfig.h"
 #include "quality.h"
 #include "settingspanel.h"
+#include "system/batteryreader.h"
+#include "system/hwmonitor.h"
+#include "sim/simdemo.h"
+#include "widgets/widgethost.h"
 #include "widgets/widgetspanel.h"
 #include "noticepanel.h"
 #include "windowbar.h"
@@ -387,7 +390,12 @@ int runPanelPreview(const std::wstring& outDir) {
     busy.shot = ShotUiState::Saved;
     busy.keyboardOpen = true;
     busy.updateBadge = true;
-    const std::pair<const wchar_t*, Panel::State> states[] = {{L"panel_idle", idle}, {L"panel_busy", busy}};
+    busy.battery[0] = 82;
+    busy.battery[1] = 12;  // low: red
+    Panel::State oneController = idle;
+    oneController.battery[1] = 64;
+    const std::pair<const wchar_t*, Panel::State> states[] = {
+        {L"panel_idle", idle}, {L"panel_busy", busy}, {L"panel_one_controller", oneController}};
     for (const auto& [name, state] : states) {
         ID3D11Texture2D* tex = panel.drawPreview(state);
         const std::wstring path = outDir + L"\\" + name + L".bmp";
@@ -415,9 +423,6 @@ int runPanelPreview(const std::wstring& outDir) {
     ss.dimmingText = L"70%";
     ss.dimmingNote = L"Local dimming trial: 12 days left.";
     ss.headsetNote = L"Brightness and local dimming are part of the Pimax EVO profile (Le Mans Ultimate, Quality tab).";
-    ss.fpsCounter = true;
-    ss.fpsCorner = {{L"Top left", L"Top right", L"Bottom left", L"Bottom right"}, 1, true};
-    ss.fpsSize = {{L"Small", L"Medium", L"Large"}, 1, true};
     auto choice = [](const std::vector<pimax::Option>& options, int value, bool enabled) {
         SettingsPanel::Choice c;
         for (size_t i = 0; i < options.size(); ++i) {
@@ -529,19 +534,118 @@ int runPanelPreview(const std::wstring& outDir) {
     saveTextureBmp(device.get(), ctx.get(), settings.drawPreview(ss), {SettingsPanel::kWidth, SettingsPanel::kHeight},
                    outDir + L"\\settings_updates_dev.bmp");
 
-    // Widgets sheet: each tab and page.
+    // Plugins sheet: the plugins, a plugin's tabs and pages. Widget pictures are drawn with demo data.
     WidgetsPanel widgetsPanel;
     if (!widgetsPanel.initialize(nullptr, device.get(), ctx.get())) return 1;
+    auto racing = widgets::makeRacingWidgets();
+    auto systemWidgets = widgets::makeSystemWidgets();
+    sim::Snapshot demoSim;
+    sim::Derived demoDerived;
+    sim::makeDemo(100.0, demoSim, demoDerived);
+    sys::Snapshot demoSystem;
+    sys::makeDemo(100.0, demoSystem);
+    auto findWidget = [&](const std::string& key) -> widgets::Widget* {
+        const std::string id = key.substr(key.find('/') + 1);
+        auto& list = key.rfind(widgets::kSystemPluginId, 0) == 0 ? systemWidgets : racing;
+        for (auto& w : list) {
+            if (w->info().id == id) return w.get();
+        }
+        return nullptr;
+    };
+    // Keys like WidgetHost's: "w:<plugin/widget>" in Standard, "t:<style>:<transparent>:<plugin/widget>".
+    widgetsPanel.setThumbnailPainter([&](const std::string& key, widgets::Canvas& cv) {
+        widgets::Style style = widgets::Style::Standard;
+        bool transparent = false;
+        std::string widgetKey = key.substr(2);
+        if (key[0] == 't') {
+            style = static_cast<widgets::Style>(key[2] - '0');
+            transparent = key[4] == '1';
+            widgetKey = key.substr(6);
+        }
+        widgets::Widget* w = findWidget(widgetKey);
+        if (!w) return;
+        const auto options = widgets::defaultOptions(w->info());
+        cv.begin(style, transparent, 1.0f);
+        w->draw(cv, {demoSim, demoDerived, options, 100.0, &demoSystem});
+        cv.end();
+    });
+    auto thumb = [&](const std::string& key, widgets::Style style = widgets::Style::Standard, bool transparent = false,
+                     bool themed = false) {
+        widgets::Thumbnail t;
+        widgets::Widget* w = findWidget(key);
+        if (!w) return t;
+        t.key = themed ? "t:" + std::to_string(static_cast<int>(style)) + (transparent ? ":1:" : ":0:") + key : "w:" + key;
+        w->canvasSize(widgets::defaultOptions(w->info()), style, t.width, t.height);
+        t.version = 1;
+        return t;
+    };
     WidgetsPanel::State ws;
-    const wchar_t* names[] = {L"Delta", L"Lap times", L"Relative", L"Standings", L"Fuel", L"Tyres", L"Inputs", L"Gear & revs", L"Radar"};
-    for (int i = 0; i < 9; ++i) {
-        ws.widgets.push_back({names[i], i == 6 ? L"With your head" : i == 3 ? L"In the cockpit · locked" : L"In the cockpit",
-                              i == 0 || i == 2 || i == 7 || i == 8});
+    ws.plugins = {{L"Sim racing", L"Delta, lap times, relative, standings, fuel and energy, tyres, inputs, gear and revs, a "
+                                  L"proximity radar and damage, from Le Mans Ultimate's telemetry.",
+                   L"Built in · Le Mans Ultimate · 4 of 10 widgets on", L"", true, false, false},
+                  {L"System", L"Frame rate and frame time, stability, the headset's settings, GPU, CPU, memory, a clock and "
+                              L"the session time.",
+                   L"Built in · 3 of 10 widgets on", L"", true, false, false},
+                  {L"Track map", L"A map of the track with every car on it.", L"v1.0 · Example · 1 of 1 widgets on", L"Running",
+                   true, false, true},
+                  {L"Spotter", L"Calls out cars alongside.", L"v0.3 · Someone · 0 of 2 widgets on",
+                   L"Stopped 3 times; switch it off and on to retry", true, true, false},
+                  {L"Weather", L"", L"v2.1 · Installed · 0 of 1 widgets on", L"Off", false, false, false}};
+    ws.hover = {WidgetsControl::PluginOpen, 1};
+    ws.message = L"Installed Track map. Switch it on to start it.";
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_plugins.bmp");
+    ws.message.clear();
+
+    ws.view = WidgetsView::Plugin;
+    ws.pluginName = L"System";
+    ws.pluginOn = true;
+    ws.tabs = {WidgetsTab::Widgets, WidgetsTab::Look, WidgetsTab::Presets, WidgetsTab::About};
+    const char* systemIds[] = {"fps", "frametime", "stability", "headset", "gpu", "cpu", "memory", "summary", "clock", "session"};
+    for (int i = 0; i < 10; ++i) {
+        widgets::Widget* w = findWidget(std::string(widgets::kSystemPluginId) + "/" + systemIds[i]);
+        ws.widgets.push_back({w ? w->info().name : L"?", i == 0 ? L"With your head" : L"In place", i == 0 || i == 4 || i == 8,
+                              thumb(std::string(widgets::kSystemPluginId) + "/" + systemIds[i])});
     }
-    ws.widgets.push_back({L"Track map", L"Example plugin · In the cockpit", false});
-    ws.hover = {WidgetsControl::WidgetOpen, 2};
+    ws.hover = {WidgetsControl::WidgetOpen, 4};
     saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
                    outDir + L"\\widgets_list.bmp");
+    ws.scroll = WidgetsPanel::maxScroll(ws);
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_list_scrolled.bmp");
+    ws.scroll = 0;
+
+    ws.tab = WidgetsTab::Look;
+    ws.hover = {WidgetsControl::Style, 2};
+    for (int k = 0; k < widgets::kStyleCount; ++k) {
+        const auto style = static_cast<widgets::Style>(k);
+        ws.themes.push_back({widgets::styleName(style), widgets::styleDescription(style),
+                             thumb(std::string(widgets::kSystemPluginId) + "/gpu", style, false, true)});
+    }
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_look.bmp");
+    ws.transparent = true;
+    ws.style = 3;
+    for (int k = 0; k < widgets::kStyleCount; ++k) {
+        ws.themes[k].thumb = thumb(std::string(widgets::kSystemPluginId) + "/gpu", static_cast<widgets::Style>(k), true, true);
+    }
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_look_transparent.bmp");
+
+    ws.tab = WidgetsTab::Presets;
+    ws.hover = {WidgetsControl::PresetItem, 2};
+    ws.presets = {L"Default", L"GT3 endurance", L"Hypercar night", L"Minimal"};
+    ws.activePreset = 1;
+    ws.gameName = L"le mans ultimate.exe";
+    ws.gameLinked = true;
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_presets.bmp");
+    ws.view = WidgetsView::NewPreset;
+    ws.newName = L"Rain";
+    ws.newNameNote = L"Type the name on the virtual keyboard. Enter creates the preset, Esc cancels.";
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_newpreset.bmp");
+
     ws.view = WidgetsView::Widget;
     ws.hover = {WidgetsControl::Opacity, 1};
     ws.widgetName = L"Standings";
@@ -552,35 +656,30 @@ int runPanelPreview(const std::wstring& outDir) {
     ws.locked = true;
     saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
                    outDir + L"\\widgets_page.bmp");
-    ws.view = WidgetsView::List;
-    ws.tab = WidgetsTab::Presets;
-    ws.hover = {WidgetsControl::PresetItem, 2};
-    ws.presets = {L"Default", L"GT3 endurance", L"Hypercar night", L"Minimal"};
-    ws.activePreset = 1;
-    ws.gameName = L"le mans ultimate.exe";
-    ws.gameLinked = true;
-    ws.gazeDim = true;
+
+    // An installed plugin: its own settings, About with Remove.
+    ws.view = WidgetsView::Plugin;
+    ws.pluginName = L"Track map";
+    ws.tabs = {WidgetsTab::Widgets, WidgetsTab::Look, WidgetsTab::Presets, WidgetsTab::Settings, WidgetsTab::About};
+    ws.tab = WidgetsTab::Settings;
+    ws.hover = {WidgetsControl::Setting, 16 + 1};
+    ws.settings = {{L"Units", {L"Metric", L"Imperial"}, 0},
+                   {L"Cars shown", {L"All", L"My class", L"Nearby"}, 1},
+                   {L"Rotate", {L"North up", L"Heading up"}, 1},
+                   {L"Names", {L"Off", L"Initials", L"Full"}, 0}};
     saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
-                   outDir + L"\\widgets_presets.bmp");
-    ws.view = WidgetsView::NewPreset;
-    ws.newName = L"Rain";
-    ws.newNameNote = L"Type the name on the virtual keyboard. Enter creates the preset, Esc cancels.";
+                   outDir + L"\\widgets_settings.bmp");
+    ws.tab = WidgetsTab::About;
+    ws.hover = {WidgetsControl::Remove};
+    ws.aboutText = L"A map of the track with every car on it, colored by class.";
+    ws.about = {{L"Version", L"1.0"}, {L"Author", L"Example"}, {L"Status", L"Running"},
+                {L"Folder", L"C:\\Users\\you\\AppData\\Local\\PVRBetterOverlay\\plugins\\example.trackmap"}, {L"Widgets", L"1 (1 on)"}};
+    ws.removable = true;
     saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
-                   outDir + L"\\widgets_newpreset.bmp");
-    ws.view = WidgetsView::List;
-    ws.tab = WidgetsTab::Plugins;
-    ws.hover = {WidgetsControl::PluginRemove, 1};
-    ws.plugins = {{L"Sim racing", L"Built in · Le Mans Ultimate", L"On", true, false, false, true},
-                  {L"Track map", L"v1.0 · Example · A map of the track", L"Running", true, true, false, true},
-                  {L"Spotter", L"v0.3 · Someone", L"Stopped 3 times; switch it off and on to retry", true, true, true, false},
-                  {L"Weather", L"v2.1", L"Off", false, true, false, false}};
-    ws.message = L"Installed Track map. Switch it on in the list to start it.";
-    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
-                   outDir + L"\\widgets_plugins.bmp");
+                   outDir + L"\\widgets_about.bmp");
     ws.view = WidgetsView::Import;
     ws.hover = {WidgetsControl::ImportItem, 0};
     ws.imports = {L"pvrbo-trackmap-1.0.zip", L"spotter-plugin"};
-    ws.message.clear();
     saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
                    outDir + L"\\widgets_import.bmp");
 
@@ -634,18 +733,6 @@ int runPanelPreview(const std::wstring& outDir) {
                           L"click another window first."};
     saveTextureBmp(device.get(), ctx.get(), notice.drawPreview(ns), {NoticePanel::kWidth, NoticePanel::kHeight},
                    outDir + L"\\notice_admin.bmp");
-
-    // FPS counter: on target, with Smart Smoothing, struggling, nothing known yet.
-    FpsHud hud;
-    if (!hud.initialize(nullptr, device.get(), ctx.get())) return 1;
-    const std::pair<const wchar_t*, FpsHud::State> huds[] = {
-        {L"fps_good", {L"90", L"11.1 ms", false, 0, false}},       {L"fps_smoothing", {L"45", L"22.2 ms", true, 1, false}},
-        {L"fps_bad_right", {L"27", L"37.0 ms", false, 2, true}},   {L"fps_smoothing_right", {L"45", L"22.2 ms", true, 1, true}},
-        {L"fps_120_right", {L"120", L"8.3 ms", false, 0, true}},   {L"fps_unknown", {L"–", L"– ms", false, -1, false}}};
-    for (const auto& [name, state] : huds) {
-        saveTextureBmp(device.get(), ctx.get(), hud.drawPreview(state), {FpsHud::kWidth, FpsHud::kHeight},
-                       outDir + L"\\" + name + L".bmp");
-    }
 
     // Keyboard: Ctrl and Shift latched, a key under the laser, one held by a trigger.
     KeyboardPanel keyboard;
@@ -880,6 +967,42 @@ int runExtractFrames(const std::wstring& video, const std::wstring& outDir) {
     return saved > 0 ? 0 : 1;
 }
 
+int runSystemTest() {
+    // The adapter the headset would use: the first hardware one (the overlay picks it by the runtime's LUID).
+    winrt::com_ptr<IDXGIFactory1> factory;
+    winrt::check_hresult(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
+    sys::HardwareMonitor hw;
+    winrt::com_ptr<IDXGIAdapter1> adapter;
+    for (UINT i = 0; factory->EnumAdapters1(i, adapter.put()) != DXGI_ERROR_NOT_FOUND; ++i, adapter = nullptr) {
+        DXGI_ADAPTER_DESC1 desc{};
+        adapter->GetDesc1(&desc);
+        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+        LOG("system test: adapter %ls (vendor %04x, %.1f GB)", desc.Description, desc.VendorId, desc.DedicatedVideoMemory / 1073741824.0);
+        hw.setAdapter(desc.AdapterLuid, desc.Description, desc.DedicatedVideoMemory, desc.VendorId);
+        break;
+    }
+    hw.setGame(GetCurrentProcessId(), L"(this process)");
+    sys::BatteryReader batteries;
+    hw.setActive(true);
+    batteries.setActive(true);
+    for (int i = 0; i < 4; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        const auto r = hw.latest();
+        LOG("system test: #%llu CPU %ls %.0f%% (%zu threads, busiest %.0f%%) %d MHz | RAM %.1f / %.1f GB, this %.2f GB",
+            static_cast<unsigned long long>(r.version), r.cpu.name.c_str(), r.cpu.load, r.cpu.cores.size(),
+            r.cpu.cores.empty() ? -1.0f : *std::max_element(r.cpu.cores.begin(), r.cpu.cores.end()), r.cpu.clockMhz, r.memory.usedGb,
+            r.memory.totalGb, r.memory.gameGb);
+        LOG("system test: GPU %ls %.0f%% VRAM %.1f / %.1f GB %.0f C %d MHz %.0f / %.0f W fan %d%%", r.gpu.name.c_str(), r.gpu.load,
+            r.gpu.vramUsedGb, r.gpu.vramTotalGb, r.gpu.tempC, r.gpu.clockMhz, r.gpu.powerW, r.gpu.powerLimitW, r.gpu.fanPercent);
+    }
+    const auto b = batteries.latest();
+    LOG("system test: controllers %s: left %s %d%%, right %s %d%%", b.found ? "from Pimax Play" : "unknown",
+        b.hands[0].connected ? "on" : "off", b.hands[0].percent, b.hands[1].connected ? "on" : "off", b.hands[1].percent);
+    batteries.setActive(false);
+    hw.setActive(false);
+    return hw.latest().version > 0 ? 0 : 1;
+}
+
 int runProbe() {
     pvrEnvHandle env = nullptr;
     pvrResult r = pvr_initialise(&env);
@@ -912,10 +1035,21 @@ int runProbe() {
         }
         LOG("probe: client_fps = int %d / float %.2f", pvr_getIntConfig(session, "client_fps", -12345),
             pvr_getFloatConfig(session, "client_fps", -12345.0f));
-        if (pvr_getPerfStats(session, &ps) == pvr_success && ps.FrameStatsCount > 0) {
-            const auto& f = ps.FrameStats[0];
-            LOG("probe: perf app frame %lld, compositor frame %lld, smart smoothing %d", f.AppFrameIndex,
-                f.CompositorFrameIndex, f.AssIsActive);
+        // What pi_server measures for the System widgets (Pimax's own overlay reads the same keys).
+        for (const char* key : {"gpu_utilization", "cpu_usage", "asw_active", "asw_available", "asw_overloaded", "refresh_rate"}) {
+            LOG("probe: config %s = int %d / float %.3f", key, pvr_getIntConfig(session, key, -12345),
+                pvr_getFloatConfig(session, key, -12345.0f));
+        }
+        if (pvr_getPerfStats(session, &ps) == pvr_success) {
+            LOG("probe: perf stats count %d, ass available %d", ps.FrameStatsCount, ps.AssIsAvailable);
+            if (ps.FrameStatsCount > 0) {
+                const auto& f = ps.FrameStats[0];
+                LOG("probe: perf app frame %lld dropped %d stale %d latency %.4f gpu %.4f, compositor frame %lld dropped %d "
+                    "gpu %.4f, smart smoothing %d presented %d failed %d",
+                    f.AppFrameIndex, f.AppDroppedFrameCount, f.AppStaleFrameCount, f.AppMotionToPhotonLatency, f.AppGpuElapsedTime,
+                    f.CompositorFrameIndex, f.CompositorDroppedFrameCount, f.CompositorGpuElapsedTime, f.AssIsActive,
+                    f.AssPresentedFrameCount, f.AssFailedFrameCount);
+            }
         }
         for (const auto prop : {pvrTrackedDeviceProp_Audio_PlaybackDeviceId_String, pvrTrackedDeviceProp_Audio_RecordingDeviceId_String}) {
             char buf[512] = {};

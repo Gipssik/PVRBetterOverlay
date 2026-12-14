@@ -23,6 +23,7 @@ struct PluginManifest {
     std::wstring exe;               // relative to the plugin folder, or a program on PATH (pythonw.exe)
     std::vector<std::wstring> args;
     std::vector<WidgetInfo> widgets;
+    std::vector<OptionDef> settings;  // the plugin's own settings, shown in its Settings tab
     std::wstring folder;            // full path
 };
 
@@ -38,6 +39,11 @@ public:
 
     // Looks for plugins (again). Running ones keep running if they're still there.
     void scan(const std::wstring& pluginsDir);
+    // Where the settings files are (PVRBO_SETTINGS_FILE = <dir>\<plugin id>.json).
+    void setSettingsDir(const std::wstring& dir) { m_settingsDir = dir; }
+    std::wstring settingsFile(const std::string& id) const;
+    // The settings file was rewritten: tell the plugin (settings_seq in each of its sections).
+    void settingsChanged(const std::string& id);
     const std::vector<PluginManifest>& plugins() const { return m_manifests; }
     const PluginManifest* find(const std::string& id) const;
 
@@ -83,6 +89,7 @@ private:
     void closeSections(Running& r);
 
     std::vector<PluginManifest> m_manifests;
+    std::wstring m_settingsDir;
     std::map<std::string, Running> m_running;
     HANDLE m_job = nullptr;
 };

@@ -40,6 +40,50 @@ double jnum(const JsonObject& o, const wchar_t* key, double fallback) {
     return o.GetNamedNumber(key);
 }
 
+// "settings" / a widget's "options": choices the overlay shows and saves in the plugin's presets.
+bool parseOptions(const JsonObject& o, const wchar_t* key, size_t max, std::vector<OptionDef>& out, std::wstring& error) {
+    if (!o.HasKey(key)) return true;
+    const std::wstring where = std::wstring(L"plugin.json: \"") + key + L"\"";
+    if (o.GetNamedValue(key).ValueType() != JsonValueType::Array) {
+        error = where + L" must be a list";
+        return false;
+    }
+    for (const auto& v : o.GetNamedArray(key)) {
+        if (v.ValueType() != JsonValueType::Object) continue;
+        const JsonObject j = v.GetObject();
+        OptionDef d;
+        d.key = toUtf8(jstr(j, L"id"));
+        if (!validId(d.key)) {
+            error = where + L": an entry's \"id\" is missing or invalid";
+            return false;
+        }
+        d.label = jstr(j, L"label");
+        if (d.label.empty()) d.label = fromUtf8(d.key);
+        if (j.HasKey(L"choices") && j.GetNamedValue(L"choices").ValueType() == JsonValueType::Array) {
+            for (const auto& c : j.GetNamedArray(L"choices")) {
+                if (c.ValueType() == JsonValueType::String) d.choices.emplace_back(c.GetString());
+            }
+        }
+        if (d.choices.size() < 2 || d.choices.size() > 6) {
+            error = where + L": \"" + d.label + L"\" needs 2 to 6 choices";
+            return false;
+        }
+        d.defaultIndex = std::clamp(static_cast<int>(jnum(j, L"default", 0)), 0, static_cast<int>(d.choices.size()) - 1);
+        for (const auto& other : out) {
+            if (other.key == d.key) {
+                error = where + L": \"" + fromUtf8(d.key) + L"\" is there twice";
+                return false;
+            }
+        }
+        out.push_back(std::move(d));
+    }
+    if (out.size() > max) {
+        error = where + L" has more than " + std::to_wstring(max) + L" entries";
+        return false;
+    }
+    return true;
+}
+
 std::wstring sectionName(const std::string& plugin, const std::string& widget) {
     return L"Local\\PVRBetterOverlay.Plugin." + fromUtf8(plugin) + L"." + fromUtf8(widget);
 }
@@ -203,6 +247,7 @@ bool parseManifest(const std::string& json, PluginManifest& m, std::wstring& err
                                 : false;
             info.defaultForward = 0.85f;
             info.defaultUp = -0.15f;
+            if (!parseOptions(w, L"options", 3, info.options, error)) return false;
             m.widgets.push_back(std::move(info));
         }
     }
@@ -210,7 +255,19 @@ bool parseManifest(const std::string& json, PluginManifest& m, std::wstring& err
         error = L"plugin.json: \"widgets\" lists no widget";
         return false;
     }
-    return true;
+    return parseOptions(o, L"settings", 12, m.settings, error);
+}
+
+std::wstring PluginHost::settingsFile(const std::string& id) const {
+    return m_settingsDir.empty() ? std::wstring() : m_settingsDir + L"\\" + fromUtf8(id) + L".json";
+}
+
+void PluginHost::settingsChanged(const std::string& id) {
+    const auto it = m_running.find(id);
+    if (it == m_running.end()) return;
+    for (auto& [widget, s] : it->second.sections) {
+        if (s.view) InterlockedIncrement(reinterpret_cast<volatile LONG*>(&static_cast<PvrboFrameHeader*>(s.view)->settings_seq));
+    }
 }
 
 PluginHost::PluginHost() {
@@ -362,7 +419,8 @@ void PluginHost::start(const PluginManifest& m, Running& r) {
         FreeEnvironmentStringsW(block);
     }
     const std::wstring vars[] = {L"PVRBO_PROTOCOL=1", L"PVRBO_PLUGIN_ID=" + fromUtf8(m.id),
-                                 L"PVRBO_SECTION_PREFIX=Local\\PVRBetterOverlay.Plugin." + fromUtf8(m.id) + L"."};
+                                 L"PVRBO_SECTION_PREFIX=Local\\PVRBetterOverlay.Plugin." + fromUtf8(m.id) + L".",
+                                 L"PVRBO_SETTINGS_FILE=" + settingsFile(m.id)};
     for (const std::wstring& v : vars) {
         env.append(v).push_back(L'\0');
     }

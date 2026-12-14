@@ -1,19 +1,22 @@
 #pragma once
 
-// Shows widgets in VR: the built-in racing widgets and the ones external plugins draw. Owns the active preset
-// (which widgets are on, where they are, how they look), the plugin processes and the sim reader.
+// Shows widgets in VR: the built-in racing and System widgets and the ones external plugins draw. Owns each
+// plugin's active preset (which of its widgets are on, where they are, how they look, its settings), the
+// plugin processes and the sim reader.
 //
-// Widgets show over games while the overlay itself is hidden, and all of them while the Widgets sheet is
-// open ("arranging"), with demo data if no sim is running. While arranging, the trigger grabs a widget; while
+// Widgets show while the overlay itself is hidden (racing ones only while driving). While the Plugins sheet is
+// open ("arranging") the enabled widgets show, those of the plugin whose page is open only (racing ones with
+// demo data if no sim is running), and can be grabbed. While arranging, the trigger grabs a widget; while
 // it's held the stick changes its size (up / down) and distance (left / right); it keeps facing you. Grabbing
 // one of its corners instead resizes it (the corner follows the hand), and a resized widget shows a "Reset
-// size" button at its top. Cockpit widgets stay where they are put relative to the recentered pose (head yaw
+// size" button at its top. In-place widgets stay where they are put relative to the recentered pose (head yaw
 // and position when Home was last held, or when the headset was put on), so holding Home in a game brings
 // them back in front with it; head widgets follow the head like the FPS counter.
 
 #include <d3d11.h>
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -30,6 +33,8 @@
 namespace pd::widgets {
 
 inline constexpr const char* kBuiltinPluginId = "builtin.simracing";
+inline constexpr const char* kSystemPluginId = "builtin.system";
+inline bool isBuiltinPlugin(const std::string& id) { return id == kBuiltinPluginId || id == kSystemPluginId; }
 inline constexpr int kWidgetTargetBase = 100;  // PanelTarget ids of widgets while arranging
 
 // One widget image to show this frame.
@@ -37,9 +42,12 @@ using WidgetLayer = pd::QuadLayer;
 
 struct PluginRow {
     std::string id;
-    std::wstring name, detail, description, status;
+    std::wstring name, version, author, description, status, folder;
     bool builtin = false, enabled = false, failed = false, running = false;
+    int widgets = 0, widgetsOn = 0;  // in its active preset
+    bool hasSettings = false;
 };
+
 
 class WidgetHost {
 public:
@@ -56,15 +64,20 @@ public:
         Pose head;
         bool headValid = false;
         bool overlayVisible = false;  // screens and toolbar shown (widgets hide then, except while arranging)
-        bool arranging = false;       // Widgets sheet open
+        bool arranging = false;       // Plugins sheet open
+        std::string arrangePlugin;    // the plugin whose page is open: only its widgets show and can be grabbed
         std::wstring gameExe;         // lower-case exe name of the game in front, if any
         Pose anchor;                  // the recentered pose (head yaw and position when Home was last held)
         bool anchorValid = false;
+        const sys::Snapshot* system = nullptr;  // what the System widgets show
     };
     void update(const Frame& frame);
 
     // True while some widget is (or may soon be) on screen over a game: keeps the overlay composited.
     bool wantComposited() const;
+    // Whether a System widget ("fps", "gpu"...) is switched on in the active preset (its data is worth sampling,
+    // so it's there the moment the widget shows).
+    bool systemWidgetEnabled(const char* id) const;
     void layers(std::vector<WidgetLayer>& out) const;
 
     // Arranging.
@@ -74,10 +87,10 @@ public:
     void outlines(std::vector<Ribbon>& out) const;
     bool grabbing() const { return m_grab[0].entry >= 0 || m_grab[1].entry >= 0; }
 
-    // ---- The Widgets sheet ----
+    // ---- The Plugins sheet ----
     struct Entry;
-    // Widgets of the enabled plugins, in display order (indices for the calls below).
-    std::vector<size_t> visibleEntries() const;
+    // A plugin's widgets, in display order (indices for the calls below).
+    std::vector<size_t> entriesOf(const std::string& pluginId) const;
     size_t count() const { return m_entries.size(); }
     const Entry& entry(size_t i) const { return *m_entries[i]; }
     const WidgetInfo& info(size_t i) const { return m_entries[i]->info; }
@@ -91,16 +104,29 @@ public:
     void resetPlacement(size_t i);
     int find(const std::string& key) const;
 
-    const Preset& preset() const { return m_preset; }
-    const std::vector<std::wstring>& presetNames() const { return m_presetNames; }
-    void setStyle(Style style);
-    void setGazeDim(bool on);
-    // Links the active preset to the game in front (or unlinks it); a game has one preset.
-    void linkGame(const std::wstring& exe, bool link);
-    bool activatePreset(const std::wstring& name);
+    // Each plugin's presets.
+    const Preset& preset(const std::string& pluginId) const;
+    std::vector<std::wstring> presetNames(const std::string& pluginId) const;
+    void setStyle(const std::string& pluginId, Style style);
+    void setTransparent(const std::string& pluginId, bool on);
+    void setGazeDim(const std::string& pluginId, bool on);
+    // Links the plugin's active preset to the game in front (or unlinks it); a game has one preset per plugin.
+    void linkGame(const std::string& pluginId, const std::wstring& exe, bool link);
+    bool activatePreset(const std::string& pluginId, const std::wstring& name);
     // Copies the active preset under a new name and switches to it. Returns an error text, or empty.
-    std::wstring createPreset(const std::wstring& name);
-    bool deletePreset(const std::wstring& name);
+    std::wstring createPreset(const std::string& pluginId, const std::wstring& name);
+    bool deletePreset(const std::string& pluginId, const std::wstring& name);
+
+    // A plugin's own settings (external plugins declare them in plugin.json), saved in its preset.
+    const std::vector<OptionDef>& settingsOf(const std::string& pluginId) const;
+    int setting(const std::string& pluginId, size_t index) const;
+    void setSetting(const std::string& pluginId, size_t index, int choice);
+
+    // Thumbnails: a widget as its plugin's preset shows it, or a sample of the plugin's widgets in a theme.
+    Thumbnail widgetThumbnail(size_t i) const;
+    Thumbnail themeThumbnail(const std::string& pluginId, Style style, bool transparent) const;
+    // Draws a thumbnail into `canvas` (of the thumbnail's size), between the caller's BeginDraw and EndDraw.
+    void paintThumbnail(const std::string& key, Canvas& canvas);
 
     std::vector<PluginRow> pluginRows() const;
     void setPluginEnabled(const std::string& id, bool on);
@@ -142,6 +168,12 @@ public:
     };
 
 private:
+    // A plugin's presets: the active one and the names of all of them.
+    struct Presets {
+        Preset preset;
+        std::vector<std::wstring> names;
+        double saveAt = -1;
+    };
     struct Grab {
         int entry = -1;
         float distance = 0;  // along the ray
@@ -154,8 +186,14 @@ private:
     enum Part { kBody = 0, kCorner0 = 1, kReset = 5 };
 
     void rebuildEntries();
+    std::vector<std::string> pluginIds() const;  // built-in first, then the installed ones
+    Presets& presetsOf(const std::string& pluginId);
+    const Presets* findPresets(const std::string& pluginId) const;
     Placement& placementRef(const Entry& e);
     std::vector<int> optionsFor(const Entry& e, const Placement& p) const;
+    void canvasSizeFor(const Entry& e, const std::vector<int>& options, Style style, int& width, int& height) const;
+    // The widget a theme is shown with: the first one switched on, else the first.
+    int sampleEntry(const std::string& pluginId) const;
     void placeDefault(Entry& e, Placement& p);
     void draw(Entry& e, const Placement& p, const DrawContext& ctx, float opacity, bool arranging, int overlay);
     void fitSize(Entry& e, const Placement& p) const;   // meters from the placement and the canvas size
@@ -165,34 +203,42 @@ private:
     int partAt(size_t i, float u, float v) const;
     int overlayState(size_t i, const Placement& p) const;
     void drawOverlay(Canvas& cv, const Entry& e, int state) const;
-    void loadPresetList();
-    bool loadPreset(const std::wstring& name);
-    void savePreset();
+    std::wstring presetDir(const std::string& pluginId) const;
+    void loadPresetList(const std::string& pluginId, Presets& p);
+    bool loadPreset(const std::string& pluginId, Presets& p, const std::wstring& name);
+    void ensurePresets();          // every plugin has an active preset (a default one the first time)
+    void migrateLegacyPresets();   // presets from before each plugin had its own
+    Preset defaultPreset(const std::string& pluginId) const;
+    void savePreset(const std::string& pluginId);
+    void writeSettingsFile(const std::string& pluginId);  // for an external plugin: its preset's values
     void saveState();
-    void changed();  // the preset changed: save soon
+    void changed(const std::string& pluginId);  // the plugin's preset changed: save soon
 
     pvrSessionHandle m_session = nullptr;
     ID3D11Device* m_device = nullptr;
     ID3D11DeviceContext* m_context = nullptr;
-    std::wstring m_dir, m_presetDir, m_pluginDir;
+    std::wstring m_dir, m_presetDir, m_pluginDir, m_settingsDir;
 
-    std::vector<std::unique_ptr<Widget>> m_builtins;
+    std::vector<std::unique_ptr<Widget>> m_builtins;        // Sim racing
+    std::vector<std::unique_ptr<Widget>> m_systemBuiltins;  // System
     std::vector<std::unique_ptr<Entry>> m_entries;
     PluginHost m_plugins;
     sim::SimSource m_sim;
     sim::Snapshot m_demo;
     sim::Derived m_demoDerived;
 
-    Preset m_preset;
-    std::vector<std::wstring> m_presetNames;
+    std::map<std::string, Presets> m_presets;  // plugin id ->
     WidgetState m_state;
-    double m_saveAt = -1;
     double m_now = 0;
     Pose m_head;
-    Pose m_anchor;  // cockpit widgets are placed relative to it
+    Pose m_anchor;  // in-place widgets are placed relative to it
     std::wstring m_lastGame;
     bool m_arranging = false;
+    std::string m_arrangePlugin;
     bool m_composited = false;
+    sys::Snapshot m_demoSystem;  // thumbnails
+    sim::Snapshot m_thumbSim;
+    sim::Derived m_thumbDerived;
 
     Grab m_grab[2];
     int m_hover[2] = {-1, -1};

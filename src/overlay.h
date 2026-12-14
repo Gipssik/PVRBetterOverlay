@@ -4,6 +4,7 @@
 #include <d3d11.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -11,7 +12,6 @@
 #include "PVR_API_D3D.h"
 #include "capture.h"
 #include "eyelayer.h"
-#include "fpshud.h"
 #include "fpsmeter.h"
 #include "input.h"
 #include "models.h"
@@ -26,6 +26,8 @@
 #include "recorder.h"
 #include "settings.h"
 #include "settingspanel.h"
+#include "system/batteryreader.h"
+#include "system/systemsource.h"
 #include "updater.h"
 #include "noticepanel.h"
 #include "windowhost.h"
@@ -80,8 +82,9 @@ private:
     bool wantEnvironment() const;
     bool wantComposited() const;
     bool wantPassthroughLayer() const;
-    bool wantFpsHud() const;
-    void updateFpsHud(double now);
+    // The System widgets' data: frame rate, Pimax settings, session times (hardware has a thread of its own).
+    void updateSystem(double now);
+    sys::HeadsetStats headsetStats() const;
     void publishVisibility(bool force);
     PanelTarget placePanel(const PanelTarget& ideal, float dt);
     // Quad layers of one kind (widgets, windows) with an eye-buffer layer for those past the runtime's limit.
@@ -130,6 +133,10 @@ private:
     void togglePassthrough();
     void launchRoomSetup();
     void toggleRecording();
+    // Screenshots and recordings start only once frames have gone out with everything in our own eye buffer.
+    void requestScreenshot();
+    void requestRecording(const RecorderOptions& options);
+    void startPendingCapture(double now);
     void setAudioDefault(bool output, int index);
     void restoreAudio();
     void refreshHeadsetVolume();
@@ -144,6 +151,7 @@ private:
     bool arranging() const;
     void updateGameExe();
     void setWidgetsView(WidgetsView view);
+    void openPluginPage(const std::string& id, WidgetsTab tab);
     void activateWidgets(const WidgetsHit& hit);
     void createPresetFromName();
     WidgetsPanel::State widgetsState() const;
@@ -176,12 +184,21 @@ private:
     bool m_eyeLayerOk = false;
     EyeLayer m_envLayer;  // environment, behind the screens
     bool m_envLayerOk = false;
-    // Screens + panels drawn into an eye buffer instead of quad layers, used while recording: Pimax's
-    // undistorted mirror (what PimaxToolkit records) misplaces rotated quad layers.
+    // CAPTURE RULE. Pimax's undistorted mirror (what PimaxToolkit records and screenshots) misplaces quad
+    // layers: in captures they come out shrunk and shifted, though they're right in the headset. So:
+    //  - while capturing (record mode), every quad-like thing (screens, panels, windows, widgets, and anything
+    //    added later) is drawn into one of our own eye-buffer layers instead of being submitted as a quad;
+    //  - a capture starts only after a few frames went out that way (m_pendingShot / m_pendingRecord): the
+    //    toolkit grabs the mirror at once, and the first switch creates big buffers and takes a while.
+    // See pushLayerGroup and the record-mode branch of the frame loop.
     EyeLayer m_contentLayer;
     bool m_contentLayerOk = false;
     bool m_contentLayerTried = false;
     bool m_recordMode = false;
+    int m_recordModeFrames = 0;  // frames in a row submitted in record mode
+    bool m_pendingShot = false;
+    std::optional<RecorderOptions> m_pendingRecord;
+    double m_pendingSince = -1;
     double m_nextDevCheck = 0;
     double m_testRecordStopAt = 0;
     bool m_devAwake = false;  // dev command: keep the screen on
@@ -239,17 +256,19 @@ private:
     bool m_nameForPreset = false;    // the name being typed is a widget preset's (else a profile's)
     std::wstring m_gameSettingsId, m_gameSettingsName;
 
-    // Widgets over games, and the Widgets sheet that arranges them.
+    // Widgets over games, and the Plugins sheet that sets them up and arranges them.
     widgets::WidgetHost m_widgets;
     bool m_widgetsOk = false;
     WidgetsPanel m_widgetsPanel;
     bool m_widgetsPanelOk = false;
     WidgetsTab m_widgetsTab = WidgetsTab::Widgets;
-    WidgetsView m_widgetsView = WidgetsView::List;
+    WidgetsView m_widgetsView = WidgetsView::Plugins;
+    std::string m_pluginPage;  // the plugin whose page is open (or was last)
     WidgetsHit m_widgetsPressed;
     size_t m_widgetPage = 0;  // entry shown on the widget page
     float m_widgetsScroll = 0;
-    int m_deletePreset = -1, m_removePlugin = -1;
+    int m_deletePreset = -1;
+    bool m_removeConfirm = false;
     std::vector<std::wstring> m_importPaths;
     std::wstring m_widgetsMessage;
     bool m_widgetsMessageError = false;
@@ -305,14 +324,19 @@ private:
 
     int m_publishedComposited = -1;  // last show_overlay value sent
 
-    // FPS counter: a head-locked plate in a corner of the view, also over games.
-    FpsHud m_fpsHud;
-    bool m_fpsHudOk = false;
-    FpsHud::State m_fpsState;
-    RateMeter m_appFrames, m_loopFrames;  // pvrPerfStats app frame index; our own frame loop
+    // System widgets: what they show, and where it comes from.
+    sys::SystemSource m_system;
+    RateMeter m_loopFrames;  // our own frame loop, when pi_server reports no frame rate
     long long m_loopFrameCount = 0;
     float m_refreshHz = 0;
-    double m_nextFpsSample = 0, m_nextFpsLog = 0, m_nextRefreshRead = 0;
+    double m_nextFpsSample = 0, m_nextFpsLog = 0, m_nextRefreshRead = 0, m_nextGpuLoadRead = 0, m_nextHeadsetRefresh = 0;
+    double m_sessionStart = -1;  // the headset was put on (or woke from idle); -1 while it's off
+    double m_gameStart = -1;     // the game in front came to the front
+    uint32_t m_sessionGamePid = 0;
+    std::wstring m_gameName;     // the game in front, as its exe describes itself
+    std::wstring m_hmdName;
+    // Controller batteries next to the toolbar clock, from Pimax Play's log (never from the runtime).
+    sys::BatteryReader m_batteries;
 
 
     bool m_wasMounted = false;

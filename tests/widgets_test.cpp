@@ -34,8 +34,10 @@ static bool approx(float a, float b, float eps = 1e-4f) { return std::fabs(a - b
 static void testPresetRoundTrip() {
     Preset p;
     p.name = L"GT3 «night»";
-    p.style = Style::Instrument;
+    p.style = Style::Large;
+    p.transparent = true;
     p.gazeDim = true;
+    p.settings["units"] = 1;
     p.game = L"le mans ultimate.exe";
     Placement& d = p.widgets["builtin.simracing/delta"];
     d.enabled = true;
@@ -52,8 +54,9 @@ static void testPresetRoundTrip() {
     Preset q;
     CHECK(presetFromJson(presetToJson(p), q));
     CHECK(q.name == p.name);
-    CHECK(q.style == Style::Instrument);
+    CHECK(q.style == Style::Large && q.transparent);
     CHECK(q.gazeDim);
+    CHECK(q.settings.size() == 1 && q.settings.at("units") == 1);
     CHECK(q.game == p.game);
     CHECK(q.widgets.size() == 2);
     const Placement& e = q.widgets["builtin.simracing/delta"];
@@ -77,11 +80,16 @@ static void testPresetBadInput() {
         "orientation": [0, 0, 0, 0], "opacity": 0.6, "width": 99}, "c/d": 3}})",
                          p));
     CHECK(p.name.empty());
-    CHECK(p.style == Style::Minimal);
-    // Looks from before the themes map onto the nearest theme.
+    CHECK(p.style == Style::Standard && !p.transparent);
+    // Looks from before the themes went by density map onto the theme that kept their look.
     Preset old;
-    CHECK(presetFromJson(R"({"name": "Old", "style": "hologram"})", old) && old.style == Style::Instrument);
-    CHECK(presetFromJson(R"({"name": "Old", "style": "glass"})", old) && old.style == Style::Minimal);
+    CHECK(presetFromJson(R"({"name": "Old", "style": "hologram"})", old) && old.style == Style::Large);
+    CHECK(presetFromJson(R"({"name": "Old", "style": "glass"})", old) && old.style == Style::Standard);
+    CHECK(presetFromJson(R"({"name": "Old", "style": "broadcast"})", old) && old.style == Style::Detailed && !old.transparent);
+    CHECK(presetFromJson(R"({"name": "Old", "style": "float"})", old) && old.style == Style::Standard && old.transparent);
+    // ...while "minimal" in a new preset is the new Minimal theme.
+    CHECK(presetFromJson(R"({"format": 2, "name": "New", "style": "minimal"})", old) && old.style == Style::Minimal);
+    CHECK(presetFromJson(R"({"name": "Old", "style": "minimal"})", old) && old.style == Style::Standard);
     CHECK(p.widgets.size() == 1);
     const Placement& w = p.widgets["a/b"];
     CHECK(!w.enabled);
@@ -92,7 +100,7 @@ static void testPresetBadInput() {
         R"({"positions": "recentered", "widgets": {"a/b": {"position": [0, 0, -1], "orientation": [0, 0, 0, 2], "width": 99}}})",
         p));
     CHECK(p.widgets["a/b"].placed && approx(p.widgets["a/b"].pose.orientation.w, 1) && approx(p.widgets["a/b"].widthM, 2.0f));
-    // Older presets kept cockpit positions in raw tracking space: those go back to their default spots, keeping
+    // Older presets kept in-place positions in raw tracking space: those go back to their default spots, keeping
     // their size; head widgets keep theirs.
     CHECK(presetFromJson(R"({"widgets": {"a/b": {"position": [0, 0, -1], "orientation": [0, 0, 0, 1], "width": 0.3},
         "c/d": {"anchor": "head", "position": [0, 0, -1], "orientation": [0, 0, 0, 1]}}})",
@@ -110,13 +118,49 @@ static void testPresetFileName() {
 
 static void testState() {
     WidgetState s;
-    s.activePreset = L"Rain";
+    s.activePresets["builtin.simracing"] = L"Rain";
+    s.activePresets["builtin.system"] = L"Default";
     s.pluginsEnabled["builtin.simracing"] = false;
     s.pluginsEnabled["example.clock"] = true;
     WidgetState t;
     CHECK(stateFromJson(stateToJson(s), t));
-    CHECK(t.activePreset == L"Rain");
+    CHECK(t.activePresets.size() == 2 && t.activePresets["builtin.simracing"] == L"Rain");
     CHECK(t.pluginsEnabled.size() == 2 && !t.pluginsEnabled["builtin.simracing"] && t.pluginsEnabled["example.clock"]);
+    // From before per-plugin presets: one active preset for all.
+    CHECK(stateFromJson(R"({"activePreset": "Default", "plugins": {}})", t) && t.legacyActivePreset == L"Default" &&
+          t.activePresets.empty());
+}
+
+static void testLegacySplit() {
+    Preset old;
+    CHECK(presetFromJson(R"({"name": "GT3", "style": "broadcast", "game": "lmu.exe", "widgets": {
+        "builtin.simracing/delta": {"enabled": true}, "builtin.simracing/radar": {"enabled": false},
+        "builtin.system/fps": {"enabled": true}, "nonsense": {"enabled": true}}})",
+                         old));
+    const auto parts = splitLegacyPreset(old);
+    CHECK(parts.size() == 2);
+    const Preset& racing = parts.at("builtin.simracing");
+    CHECK(racing.name == L"GT3" && racing.style == Style::Detailed && racing.game == L"lmu.exe");
+    CHECK(racing.widgets.size() == 2 && racing.widgets.at("delta").enabled && !racing.widgets.at("radar").enabled);
+    CHECK(parts.at("builtin.system").widgets.at("fps").enabled);
+}
+
+static void testSettingsFile() {
+    Preset p;
+    p.name = L"Rain";
+    p.style = Style::Detailed;
+    p.settings["units"] = 1;
+    p.widgets["map"].enabled = true;
+    p.widgets["map"].options["zoom"] = 9;  // out of range: the default
+    std::vector<OptionDef> settings{{"units", L"Units", {L"Metric", L"Imperial"}, 0}, {"names", L"Names", {L"Off", L"On"}, 1}};
+    WidgetInfo map;
+    map.id = "map";
+    map.options = {{"zoom", L"Zoom", {L"Near", L"Far"}, 1}};
+    const std::string json = pluginSettingsJson("example.map", p, settings, {map});
+    CHECK(json.find(R"("theme":"detailed")") != std::string::npos);
+    CHECK(json.find(R"("units":{"index":1,"value":"Imperial"})") != std::string::npos);
+    CHECK(json.find(R"("names":{"index":1,"value":"On"})") != std::string::npos);
+    CHECK(json.find(R"("zoom":{"index":1,"value":"Far"})") != std::string::npos);
 }
 
 static const char* kManifest = R"({
@@ -147,6 +191,21 @@ static void testManifest() {
     CHECK(fails(R"({"id": "ok", "run": {"exe": "a.exe"}, "widgets": []})"));                                     // no widgets
     CHECK(fails(R"({"id": "ok", "run": {"exe": "a.exe"}, "widgets": [{"id": "w", "width": 8, "height": 32}]})"));  // too small
     CHECK(fails(R"({"id": "ok", "protocol": 2, "run": {"exe": "a.exe"}, "widgets": [{"id": "w", "width": 32, "height": 32}]})"));
+
+    // Settings and widget options: choices the overlay shows.
+    PluginManifest withSettings;
+    CHECK(parseManifest(R"({"id": "ok", "run": {"exe": "a.exe"},
+        "settings": [{"id": "units", "label": "Units", "choices": ["Metric", "Imperial"], "default": 1}],
+        "widgets": [{"id": "w", "width": 32, "height": 32, "options": [{"id": "zoom", "choices": ["Near", "Mid", "Far"]}]}]})",
+                        withSettings, error));
+    CHECK(withSettings.settings.size() == 1 && withSettings.settings[0].label == L"Units" && withSettings.settings[0].defaultIndex == 1);
+    CHECK(withSettings.widgets[0].options.size() == 1 && withSettings.widgets[0].options[0].label == L"zoom" &&
+          withSettings.widgets[0].options[0].choices.size() == 3);
+    CHECK(fails(R"({"id": "ok", "run": {"exe": "a.exe"}, "settings": [{"id": "u", "choices": ["only one"]}],
+        "widgets": [{"id": "w", "width": 32, "height": 32}]})"));
+    CHECK(fails(R"({"id": "ok", "run": {"exe": "a.exe"}, "settings": [{"id": "u", "choices": ["a", "b"]}, {"id": "u", "choices": ["a", "b"]}],
+        "widgets": [{"id": "w", "width": 32, "height": 32}]})"));
+    CHECK(fails(R"({"id": "ok", "run": {"exe": "a.exe"}, "settings": "nope", "widgets": [{"id": "w", "width": 32, "height": 32}]})"));
 }
 
 static std::wstring makeTempPluginDir() {
@@ -279,6 +338,8 @@ int main() {
     testPresetRoundTrip();
     testPresetBadInput();
     testPresetFileName();
+    testLegacySplit();
+    testSettingsFile();
     testState();
     testManifest();
     testFrames();

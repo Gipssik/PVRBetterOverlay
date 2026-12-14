@@ -15,6 +15,8 @@ constexpr float kScreenshotX = 790, kRecordX = 975;
 constexpr float kCalibrateX = 1180, kWindowsX = 1365, kWidgetsX = 1550, kSettingsX = 1735;
 constexpr float kSeparators[] = {(kKeyboardX + kButtonW + kScreenshotX) / 2, (kRecordX + kButtonW + kCalibrateX) / 2};
 constexpr D2D1_RECT_F kClockRect{1930, 40, 2270, 180};
+constexpr D2D1_RECT_F kClockRectHigh{1930, 18, 2270, 132};  // with the batteries under it
+constexpr float kBatteryTop = 138, kBatteryBottom = 192, kBatterySlotW = 165;
 
 // Segoe Fluent Icons code points.
 constexpr const wchar_t* kIconGames = L"";
@@ -24,7 +26,7 @@ constexpr const wchar_t* kIconKeyboard = L"";  // KeyboardClassic
 constexpr const wchar_t* kIconScreenshot = L"";
 constexpr const wchar_t* kIconCalibrate = L"";  // Location
 constexpr const wchar_t* kIconWindows = L"\uE8A7";  // OpenInNewWindow
-constexpr const wchar_t* kIconWidgets = L"\uF0E2";  // GridView
+constexpr const wchar_t* kIconWidgets = L"\uEA86";  // Puzzle
 constexpr const wchar_t* kIconSettings = L"";
 
 const D2D1_COLOR_F kBackground{0.07f, 0.08f, 0.11f, 0.88f};
@@ -35,6 +37,7 @@ const D2D1_COLOR_F kAccent{0.36f, 0.62f, 1.0f, 1};
 const D2D1_COLOR_F kRecordRed{0.93f, 0.26f, 0.26f, 1};
 const D2D1_COLOR_F kGood{0.35f, 0.82f, 0.50f, 1};
 const D2D1_COLOR_F kWarn{0.98f, 0.70f, 0.25f, 1};
+const D2D1_COLOR_F kLow{0.96f, 0.40f, 0.38f, 1};
 
 struct ButtonSpot {
     PanelElement element;
@@ -62,6 +65,7 @@ bool Panel::initialize(pvrSessionHandle session, ID3D11Device* device, ID3D11Dev
     m_iconFormat = m_surface.makeIconFormat(60);
     m_labelFormat = m_surface.makeTextFormat(28, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
     m_clockFormat = m_surface.makeTextFormat(72, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    m_batteryFormat = m_surface.makeTextFormat(28, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     return true;
 }
 
@@ -135,11 +139,36 @@ void Panel::drawRecordButton(const State& s) {
 }
 
 void Panel::drawStatus(const State& s) {
-    // Clock only. (No controller batteries: the runtime's battery query stalls Pimax's tracking pipeline,
-    // and Pimax Play's battery events come from a message queue we'd have to share with it.)
+    // The clock, with the controller batteries under it while Pimax Play reports them (read from its log: the
+    // runtime's own battery query stalls Pimax's tracking, see system/pimaxplay.h).
+    auto* d2d = m_surface.d2d();
     auto* brush = m_surface.brush();
+    const bool batteries = s.battery[0] >= 0 || s.battery[1] >= 0;
     brush->SetColor(kText);
-    m_surface.d2d()->DrawText(s.clock.c_str(), static_cast<UINT32>(s.clock.size()), m_clockFormat.get(), kClockRect, brush);
+    d2d->DrawText(s.clock.c_str(), static_cast<UINT32>(s.clock.size()), m_clockFormat.get(), batteries ? kClockRectHigh : kClockRect,
+                  brush);
+    if (!batteries) return;
+    // Right-aligned under the clock: [left] [right], each a small battery and "L 80%".
+    float right = kClockRect.right;
+    for (int h = 1; h >= 0; --h) {
+        const int pct = s.battery[h];
+        if (pct < 0) continue;
+        const float left = right - kBatterySlotW;
+        const float cy = (kBatteryTop + kBatteryBottom) / 2;
+        const D2D1_COLOR_F tone = pct <= 15 ? kLow : pct <= 30 ? kWarn : kTextDim;
+        const D2D1_RECT_F body{left, cy - 10, left + 36, cy + 10};
+        brush->SetColor(tone);
+        d2d->DrawRoundedRectangle({body, 4, 4}, brush, 2.5f);
+        d2d->FillRectangle({body.right + 1, cy - 4.5f, body.right + 4.5f, cy + 4.5f}, brush);
+        const float inner = (body.right - body.left - 7) * static_cast<float>(std::clamp(pct, 0, 100)) / 100.0f;
+        if (inner > 0.5f) d2d->FillRoundedRectangle({{body.left + 3.5f, body.top + 3.5f, body.left + 3.5f + inner, body.bottom - 3.5f}, 1.5f, 1.5f}, brush);
+        wchar_t label[16];
+        swprintf(label, 16, L"%c %d%%", h == 0 ? L'L' : L'R', pct);
+        brush->SetColor(pct <= 15 ? kLow : kTextDim);
+        d2d->DrawText(label, static_cast<UINT32>(wcslen(label)), m_batteryFormat.get(), {left + 48, kBatteryTop, right, kBatteryBottom},
+                      brush);
+        right = left - 8;
+    }
 }
 
 void Panel::draw(const State& s) {
@@ -169,7 +198,7 @@ void Panel::draw(const State& s) {
     drawRecordButton(s);
     drawButton(PanelElement::Calibrate, s, kIconCalibrate, L"Calibrate", false);
     drawButton(PanelElement::Windows, s, kIconWindows, L"Windows", s.windowsOpen);
-    drawButton(PanelElement::Widgets, s, kIconWidgets, L"Widgets", s.widgetsOpen);
+    drawButton(PanelElement::Widgets, s, kIconWidgets, L"Plugins", s.widgetsOpen);
     drawButton(PanelElement::Settings, s, kIconSettings, L"Settings", s.settingsOpen);
     if (s.updateBadge) {
         // A new version is waiting in Settings > Updates.

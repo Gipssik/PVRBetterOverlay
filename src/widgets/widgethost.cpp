@@ -43,41 +43,36 @@ bool WidgetHost::initialize(pvrSessionHandle session, ID3D11Device* device, ID3D
     m_context = context;
     m_dir = appDataDir() + L"\\widgets";
     m_presetDir = m_dir + L"\\presets";
+    m_settingsDir = m_dir + L"\\settings";
     m_pluginDir = appDataDir() + L"\\plugins";
     CreateDirectoryW(m_dir.c_str(), nullptr);
     CreateDirectoryW(m_presetDir.c_str(), nullptr);
+    CreateDirectoryW(m_settingsDir.c_str(), nullptr);
 
     m_builtins = makeRacingWidgets();
+    m_systemBuiltins = makeSystemWidgets();
     stateFromJson(readTextFile(m_dir + L"\\widgets.json"), m_state);
+    m_plugins.setSettingsDir(m_settingsDir);
     m_plugins.scan(m_pluginDir);
+    rebuildEntries();
+    migrateLegacyPresets();
+    ensurePresets();
     for (const auto& m : m_plugins.plugins()) {
+        writeSettingsFile(m.id);  // before it starts, so it's there to read
         if (pluginEnabled(m.id)) m_plugins.setEnabled(m.id, true);
     }
-    rebuildEntries();
-
-    loadPresetList();
-    if (m_presetNames.empty()) {
-        // First run: a few widgets everyone racing wants. They only show while driving.
-        m_preset = {};
-        m_preset.name = L"Default";
-        for (const char* id : {"delta", "relative", "gear", "radar"}) {
-            m_preset.widgets[std::string(kBuiltinPluginId) + "/" + id].enabled = true;
-        }
-        savePreset();
-        loadPresetList();
-        m_state.activePreset = m_preset.name;
-        saveState();
-    } else if (!loadPreset(m_state.activePreset) && !loadPreset(m_presetNames.front())) {
-        m_preset = {};
-        m_preset.name = m_presetNames.front();
+    for (const auto& [id, p] : m_presets) {
+        LOG("widgets: %s: preset \"%ls\" of %zu", id.c_str(), p.preset.name.c_str(), p.names.size());
     }
-    LOG("widgets: %zu widgets, preset \"%ls\", %zu presets", m_entries.size(), m_preset.name.c_str(), m_presetNames.size());
+    LOG("widgets: %zu widgets", m_entries.size());
     return true;
 }
 
 void WidgetHost::shutdown() {
-    if (m_saveAt >= 0) savePreset();
-    m_saveAt = -1;
+    for (auto& [id, p] : m_presets) {
+        if (p.saveAt >= 0) savePreset(id);
+        p.saveAt = -1;
+    }
     m_sim.setActive(false);
     for (auto& e : m_entries) {
         if (e->surface) e->surface->shutdown();
@@ -109,6 +104,7 @@ void WidgetHost::rebuildEntries() {
         m_entries.push_back(std::move(e));
     };
     for (const auto& w : m_builtins) add(kBuiltinPluginId, L"Sim racing", w->info(), w.get());
+    for (const auto& w : m_systemBuiltins) add(kSystemPluginId, L"System", w->info(), w.get());
     for (const auto& m : m_plugins.plugins()) {
         for (const auto& w : m.widgets) add(m.id, m.name, w, nullptr);
     }
@@ -127,12 +123,28 @@ int WidgetHost::find(const std::string& key) const {
     return -1;
 }
 
-Placement& WidgetHost::placementRef(const Entry& e) { return m_preset.widgets[e.key]; }
+std::vector<std::string> WidgetHost::pluginIds() const {
+    std::vector<std::string> out{kBuiltinPluginId, kSystemPluginId};
+    for (const auto& m : m_plugins.plugins()) out.push_back(m.id);
+    return out;
+}
+
+WidgetHost::Presets& WidgetHost::presetsOf(const std::string& pluginId) { return m_presets[pluginId]; }
+
+const WidgetHost::Presets* WidgetHost::findPresets(const std::string& pluginId) const {
+    const auto it = m_presets.find(pluginId);
+    return it == m_presets.end() ? nullptr : &it->second;
+}
+
+Placement& WidgetHost::placementRef(const Entry& e) { return presetsOf(e.pluginId).preset.widgets[e.info.id]; }
 
 const Placement& WidgetHost::placement(size_t i) const {
     static const Placement kNone;
-    const auto it = m_preset.widgets.find(m_entries[i]->key);
-    return it == m_preset.widgets.end() ? kNone : it->second;
+    const Entry& e = *m_entries[i];
+    const Presets* p = findPresets(e.pluginId);
+    if (!p) return kNone;
+    const auto it = p->preset.widgets.find(e.info.id);
+    return it == p->preset.widgets.end() ? kNone : it->second;
 }
 
 std::vector<int> WidgetHost::optionsFor(const Entry& e, const Placement& p) const {
@@ -146,15 +158,23 @@ std::vector<int> WidgetHost::optionsFor(const Entry& e, const Placement& p) cons
     return out;
 }
 
+void WidgetHost::canvasSizeFor(const Entry& e, const std::vector<int>& options, Style style, int& width, int& height) const {
+    width = e.info.width;
+    height = e.info.height;
+    if (e.builtin) e.builtin->canvasSize(options, style, width, height);
+    width = std::clamp(width, 16, 4096);
+    height = std::clamp(height, 16, 4096);
+}
+
 void WidgetHost::placeDefault(Entry& e, Placement& p) {
-    // The same spot relative to the head (head widgets) or to the recentered pose (cockpit widgets): in front,
+    // The same spot relative to the head (head widgets) or to the recentered pose (in-place widgets): in front,
     // facing you.
     const Vec3 local{e.info.defaultRight, e.info.defaultUp, -e.info.defaultForward};
     if (p.widthM <= 0) p.widthM = std::clamp(e.info.defaultWidthM, kMinWidthM, kMaxWidthM);
     p.pose.position = local;
     p.pose.orientation = facing(local, {0, 0, 0});
     p.placed = true;
-    changed();
+    changed(e.pluginId);
 }
 
 // ---- Per frame -------------------------------------------------------------------------------------------
@@ -164,17 +184,21 @@ void WidgetHost::update(const Frame& f) {
     m_head = f.head;
     if (f.anchorValid) m_anchor = f.anchor;
     m_arranging = f.arranging;
+    m_arrangePlugin = f.arranging ? f.arrangePlugin : std::string();
     m_plugins.tick(f.now);
 
-    // A preset linked to the game that just came to the front.
+    // Each plugin's preset linked to the game that just came to the front.
     if (f.gameExe != m_lastGame) {
         m_lastGame = f.gameExe;
-        if (!f.gameExe.empty() && !f.arranging && lower(m_preset.game) != f.gameExe) {
-            for (const auto& name : m_presetNames) {
+        for (const std::string& id : pluginIds()) {
+            const Presets& ps = presetsOf(id);
+            if (f.gameExe.empty() || f.arranging || lower(ps.preset.game) == f.gameExe) continue;
+            const std::vector<std::wstring> names = ps.names;
+            for (const auto& name : names) {
                 Preset p;
-                if (presetFromJson(readTextFile(m_presetDir + L"\\" + presetFileName(name)), p) && lower(p.game) == f.gameExe) {
-                    LOG("widgets: %ls is in front, switching to preset \"%ls\"", f.gameExe.c_str(), name.c_str());
-                    activatePreset(name);
+                if (presetFromJson(readTextFile(presetDir(id) + L"\\" + presetFileName(name)), p) && lower(p.game) == f.gameExe) {
+                    LOG("widgets: %ls is in front, %s switches to preset \"%ls\"", f.gameExe.c_str(), id.c_str(), name.c_str());
+                    activatePreset(id, name);
                     break;
                 }
             }
@@ -185,7 +209,7 @@ void WidgetHost::update(const Frame& f) {
     bool wantSim = false;
     if (pluginEnabled(kBuiltinPluginId)) {
         for (size_t i = 0; i < m_entries.size(); ++i) {
-            if (m_entries[i]->builtin && placement(i).enabled) wantSim = true;
+            if (m_entries[i]->builtin && m_entries[i]->pluginId == kBuiltinPluginId && placement(i).enabled) wantSim = true;
         }
     }
     m_sim.setActive(wantSim);
@@ -196,22 +220,26 @@ void WidgetHost::update(const Frame& f) {
     if (demo) m_demo.sampledAt = sim::steadySeconds();
     const sim::Snapshot& snap = demo ? m_demo : pub->snapshot;
     const sim::Derived& derived = demo ? m_demoDerived : pub->derived;
-    const uint64_t version = demo ? static_cast<uint64_t>(f.now * 1000) : pub->snapshot.version;
+    const uint64_t simVersion = demo ? static_cast<uint64_t>(f.now * 1000) : pub->snapshot.version;
+    static const sys::Snapshot kNoSystem;
+    const sys::Snapshot& system = f.system ? *f.system : kNoSystem;
 
     const Vec3 forward = rotate(f.head.orientation, {0, 0, -1});
     bool composited = false;
     for (size_t i = 0; i < m_entries.size(); ++i) {
         Entry& e = *m_entries[i];
         const bool pluginOn = pluginEnabled(e.pluginId);
-        const auto it = m_preset.widgets.find(e.key);
-        const bool enabled = pluginOn && it != m_preset.widgets.end() && it->second.enabled;
+        const Preset& preset = presetsOf(e.pluginId).preset;
+        const auto it = preset.widgets.find(e.info.id);
+        const bool enabled = pluginOn && it != preset.widgets.end() && it->second.enabled;
         const bool hasData = !e.info.needsSim || driving;
-        e.wanted = enabled && f.headValid && (f.arranging || (!f.overlayVisible && hasData));
+        const bool arrangingThis = f.arranging && (m_arrangePlugin.empty() || e.pluginId == m_arrangePlugin);
+        e.wanted = enabled && f.headValid && (f.arranging ? arrangingThis : !f.overlayVisible && hasData);
         if (enabled && !f.overlayVisible && (hasData || !e.info.needsSim)) composited = true;
         if (pluginOn && !e.builtin) {
             uint32_t flags = 0;
             if (e.wanted) flags |= PVRBO_SHOWN;
-            if (f.arranging) flags |= PVRBO_EDITING;
+            if (f.arranging && e.pluginId == m_arrangePlugin) flags |= PVRBO_EDITING;
             if (driving) flags |= PVRBO_DRIVING;
             m_plugins.setFlags(e.pluginId, e.info.id, flags);
         }
@@ -224,12 +252,10 @@ void WidgetHost::update(const Frame& f) {
         if (!p.placed) placeDefault(e, p);
         if (p.widthM <= 0) p.widthM = std::clamp(e.info.defaultWidthM, kMinWidthM, kMaxWidthM);
 
-        // How big: the canvas can follow the options (a built-in widget's variants).
+        // How big: the canvas can follow the options and the theme (a built-in widget's variants).
         const auto options = optionsFor(e, p);
-        int cw = e.info.width, ch = e.info.height;
-        if (e.builtin) e.builtin->canvasSize(options, cw, ch);
-        cw = std::clamp(cw, 16, 4096);
-        ch = std::clamp(ch, 16, 4096);
+        int cw = 0, ch = 0;
+        canvasSizeFor(e, options, preset.style, cw, ch);
         if (e.surface && (cw != e.width || ch != e.height)) {
             e.surface->shutdown();
             e.surface.reset();
@@ -247,7 +273,7 @@ void WidgetHost::update(const Frame& f) {
 
         // Gaze dimming: full while looked at, fading to kGazeDimmed further out.
         float gazeTarget = 1;
-        if (m_preset.gazeDim && !f.arranging) {
+        if (preset.gazeDim && !f.arranging) {
             const Vec3 to = e.world.position - f.head.position;
             const float len = length(to);
             if (len > 1e-3f) {
@@ -275,14 +301,15 @@ void WidgetHost::update(const Frame& f) {
             e.haveFrame = true;
             e.newFrame = true;
         }
-        const int style = static_cast<int>(m_preset.style);
+        const int style = static_cast<int>(preset.style) * 2 + (preset.transparent ? 1 : 0);
         const int overlay = f.arranging ? overlayState(i, p) : -1;
         bool redraw = !e.hasImage || std::fabs(opacity - e.drawnOpacity) > 0.001f || style != e.drawnStyle ||
                       options != e.drawnOptions || e.newFrame || overlay != e.drawnOverlay;
+        const uint64_t version = e.pluginId == kSystemPluginId ? system.version : simVersion;
         if (e.builtin && (version != e.drawnVersion || e.info.animated) && f.now >= e.nextDraw) redraw = true;
         if (!e.builtin && !e.haveFrame && f.arranging != (e.drawnVersion == 1)) redraw = true;  // placeholder
         if (!redraw) continue;
-        const DrawContext ctx{snap, derived, options, f.now};
+        const DrawContext ctx{snap, derived, options, f.now, &system};
         draw(e, p, ctx, opacity, f.arranging, overlay);
         e.drawnOverlay = overlay;
         e.drawnOpacity = opacity;
@@ -294,16 +321,19 @@ void WidgetHost::update(const Frame& f) {
     }
     m_composited = composited;
 
-    if (m_saveAt >= 0 && f.now >= m_saveAt && !grabbing()) {
-        m_saveAt = -1;
-        savePreset();
+    for (auto& [id, ps] : m_presets) {
+        if (ps.saveAt >= 0 && f.now >= ps.saveAt && !grabbing()) {
+            ps.saveAt = -1;
+            savePreset(id);
+        }
     }
 }
 
 void WidgetHost::draw(Entry& e, const Placement&, const DrawContext& ctx, float opacity, bool arranging, int overlay) {
     Canvas cv(*e.surface);
+    const Preset& preset = presetsOf(e.pluginId).preset;
     if (e.builtin) {
-        cv.begin(m_preset.style, opacity);
+        cv.begin(preset.style, preset.transparent, opacity);
         e.builtin->draw(cv, ctx);
         cv.dropOpacity();
         if (overlay >= 0) drawOverlay(cv, e, overlay);
@@ -333,7 +363,7 @@ void WidgetHost::draw(Entry& e, const Placement&, const DrawContext& ctx, float 
         return;
     }
     // Nothing from the plugin yet: a placeholder while arranging, so it can still be placed.
-    cv.begin(m_preset.style, arranging ? opacity : 0.0f);
+    cv.begin(preset.style, preset.transparent, arranging ? opacity : 0.0f);
     const float w = cv.width(), h = cv.height();
     cv.plate({0, 0, w, h});
     const float size = std::clamp(h * 0.16f, 16.0f, 40.0f);
@@ -416,6 +446,11 @@ void WidgetHost::drawOverlay(Canvas& cv, const Entry& e, int state) const {
 
 bool WidgetHost::wantComposited() const { return m_composited; }
 
+bool WidgetHost::systemWidgetEnabled(const char* id) const {
+    const int i = find(std::string(kSystemPluginId) + "/" + id);
+    return i >= 0 && pluginEnabled(kSystemPluginId) && placement(static_cast<size_t>(i)).enabled;
+}
+
 void WidgetHost::layers(std::vector<WidgetLayer>& out) const {
     for (const auto& e : m_entries) {
         if (e->fade <= 0 || !e->hasImage || !e->surface) continue;
@@ -427,8 +462,13 @@ void WidgetHost::layers(std::vector<WidgetLayer>& out) const {
         l.worldPose = e->world;
         l.headLocked = e->headLocked;
         if (l.headLocked) {
-            const auto it = m_preset.widgets.find(e->key);
-            l.pose = it != m_preset.widgets.end() ? it->second.pose : Pose{};
+            const Presets* ps = findPresets(e->pluginId);
+            Pose pose;
+            if (ps) {
+                const auto it = ps->preset.widgets.find(e->info.id);
+                if (it != ps->preset.widgets.end()) pose = it->second.pose;
+            }
+            l.pose = pose;
         } else {
             l.pose = e->world;
         }
@@ -441,10 +481,10 @@ void WidgetHost::layers(std::vector<WidgetLayer>& out) const {
 // ---- Arranging -------------------------------------------------------------------------------------------
 
 void WidgetHost::targets(std::vector<PanelTarget>& out) const {
-    if (!m_arranging) return;
+    if (!m_arranging || m_arrangePlugin.empty()) return;
     for (size_t i = 0; i < m_entries.size(); ++i) {
         const Entry& e = *m_entries[i];
-        if (!e.wanted || e.fade < 0.5f) continue;
+        if (!e.wanted || e.fade < 0.5f || e.pluginId != m_arrangePlugin) continue;
         PanelTarget t;
         t.id = kWidgetTargetBase + static_cast<int>(i);
         t.enabled = true;
@@ -473,7 +513,7 @@ void WidgetHost::handleArranging(const HandRay rays[2], const pvrInputState& inp
             if (m_hoverPart[h] == kReset) {
                 p.widthM = std::clamp(e.info.defaultWidthM, kMinWidthM, kMaxWidthM);
                 fitSize(e, p);
-                changed();
+                changed(e.pluginId);
                 continue;
             }
             g.entry = m_hover[h];
@@ -504,7 +544,7 @@ void WidgetHost::handleArranging(const HandRay rays[2], const pvrInputState& inp
             if (r.triggerReleased || !r.pressed) {
                 g = {};
                 haptic(h);
-                changed();
+                changed(e.pluginId);
             }
             continue;
         }
@@ -523,16 +563,16 @@ void WidgetHost::handleArranging(const HandRay rays[2], const pvrInputState& inp
         if (r.triggerReleased || !r.pressed) {
             g = {};
             haptic(h);
-            changed();
+            changed(e.pluginId);
         }
     }
 }
 
 void WidgetHost::outlines(std::vector<Ribbon>& out) const {
-    if (!m_arranging) return;
+    if (!m_arranging || m_arrangePlugin.empty()) return;
     for (size_t i = 0; i < m_entries.size(); ++i) {
         const Entry& e = *m_entries[i];
-        if (e.fade <= 0.01f) continue;
+        if (e.fade <= 0.01f || e.pluginId != m_arrangePlugin) continue;
         const int idx = static_cast<int>(i);
         const bool grabbed = m_grab[0].entry == idx || m_grab[1].entry == idx;
         const bool hover = m_hover[0] == idx || m_hover[1] == idx;
@@ -566,24 +606,25 @@ void WidgetHost::outlines(std::vector<Ribbon>& out) const {
     }
 }
 
-// ---- Widgets sheet ---------------------------------------------------------------------------------------
+// ---- Plugins sheet ---------------------------------------------------------------------------------------
 
-std::vector<size_t> WidgetHost::visibleEntries() const {
+std::vector<size_t> WidgetHost::entriesOf(const std::string& pluginId) const {
     std::vector<size_t> out;
     for (size_t i = 0; i < m_entries.size(); ++i) {
-        if (pluginEnabled(m_entries[i]->pluginId)) out.push_back(i);
+        if (m_entries[i]->pluginId == pluginId) out.push_back(i);
     }
     return out;
 }
 
-void WidgetHost::changed() {
-    if (m_saveAt < 0) m_saveAt = m_now + 1.0;
+void WidgetHost::changed(const std::string& pluginId) {
+    Presets& p = presetsOf(pluginId);
+    if (p.saveAt < 0) p.saveAt = m_now + 1.0;
 }
 
 void WidgetHost::setEnabled(size_t i, bool on) {
     placementRef(*m_entries[i]).enabled = on;
     LOG("widgets: %s %s", m_entries[i]->key.c_str(), on ? "on" : "off");
-    changed();
+    changed(m_entries[i]->pluginId);
 }
 
 void WidgetHost::setAnchor(size_t i, Anchor anchor) {
@@ -597,49 +638,66 @@ void WidgetHost::setAnchor(size_t i, Anchor anchor) {
         p.placed = false;
     }
     p.anchor = anchor;
-    changed();
+    changed(e.pluginId);
 }
 
 void WidgetHost::setOpacity(size_t i, int index) {
     placementRef(*m_entries[i]).opacity = std::clamp(index, 0, kOpacityCount - 1);
-    changed();
+    changed(m_entries[i]->pluginId);
 }
 
 void WidgetHost::setLocked(size_t i, bool locked) {
     placementRef(*m_entries[i]).locked = locked;
-    changed();
+    changed(m_entries[i]->pluginId);
 }
 
 void WidgetHost::setOption(size_t i, size_t option, int choice) {
     const Entry& e = *m_entries[i];
     if (option >= e.info.options.size()) return;
     placementRef(e).options[e.info.options[option].key] = choice;
-    changed();
+    changed(e.pluginId);
 }
 
 void WidgetHost::resetPlacement(size_t i) {
     Placement& p = placementRef(*m_entries[i]);
     p.placed = false;
-    changed();
+    changed(m_entries[i]->pluginId);
 }
 
-void WidgetHost::setStyle(Style style) {
-    m_preset.style = style;
-    changed();
+const Preset& WidgetHost::preset(const std::string& pluginId) const {
+    static const Preset kNone;
+    const Presets* p = findPresets(pluginId);
+    return p ? p->preset : kNone;
 }
 
-void WidgetHost::setGazeDim(bool on) {
-    m_preset.gazeDim = on;
-    changed();
+std::vector<std::wstring> WidgetHost::presetNames(const std::string& pluginId) const {
+    const Presets* p = findPresets(pluginId);
+    return p ? p->names : std::vector<std::wstring>{};
 }
 
-void WidgetHost::linkGame(const std::wstring& exe, bool link) {
+void WidgetHost::setStyle(const std::string& pluginId, Style style) {
+    presetsOf(pluginId).preset.style = style;
+    changed(pluginId);
+}
+
+void WidgetHost::setTransparent(const std::string& pluginId, bool on) {
+    presetsOf(pluginId).preset.transparent = on;
+    changed(pluginId);
+}
+
+void WidgetHost::setGazeDim(const std::string& pluginId, bool on) {
+    presetsOf(pluginId).preset.gazeDim = on;
+    changed(pluginId);
+}
+
+void WidgetHost::linkGame(const std::string& pluginId, const std::wstring& exe, bool link) {
     if (exe.empty()) return;
-    // One preset per game: unlink it from the others first.
+    Presets& ps = presetsOf(pluginId);
+    // One preset per game and plugin: unlink it from the plugin's others first.
     if (link) {
-        for (const auto& name : m_presetNames) {
-            if (name == m_preset.name) continue;
-            const std::wstring path = m_presetDir + L"\\" + presetFileName(name);
+        for (const auto& name : ps.names) {
+            if (name == ps.preset.name) continue;
+            const std::wstring path = presetDir(pluginId) + L"\\" + presetFileName(name);
             Preset p;
             if (presetFromJson(readTextFile(path), p) && lower(p.game) == lower(exe)) {
                 p.game.clear();
@@ -647,102 +705,311 @@ void WidgetHost::linkGame(const std::wstring& exe, bool link) {
             }
         }
     }
-    m_preset.game = link ? lower(exe) : L"";
+    ps.preset.game = link ? lower(exe) : L"";
     m_lastGame = lower(exe);  // don't switch away right after linking
-    changed();
+    changed(pluginId);
 }
 
-void WidgetHost::loadPresetList() {
-    m_presetNames.clear();
+std::wstring WidgetHost::presetDir(const std::string& pluginId) const { return m_presetDir + L"\\" + fromUtf8(pluginId); }
+
+void WidgetHost::loadPresetList(const std::string& pluginId, Presets& ps) {
+    ps.names.clear();
+    const std::wstring dir = presetDir(pluginId);
     WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW((m_presetDir + L"\\*.json").c_str(), &fd);
+    HANDLE h = FindFirstFileW((dir + L"\\*.json").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
         Preset p;
-        if (!presetFromJson(readTextFile(m_presetDir + L"\\" + fd.cFileName), p)) continue;
+        if (!presetFromJson(readTextFile(dir + L"\\" + fd.cFileName), p)) continue;
         std::wstring name = p.name;
         if (name.empty()) {
             name = fd.cFileName;
             name.resize(name.size() - 5);
         }
-        m_presetNames.push_back(name);
+        ps.names.push_back(name);
     } while (FindNextFileW(h, &fd));
     FindClose(h);
-    std::sort(m_presetNames.begin(), m_presetNames.end(),
+    std::sort(ps.names.begin(), ps.names.end(),
               [](const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
 }
 
-bool WidgetHost::loadPreset(const std::wstring& name) {
+bool WidgetHost::loadPreset(const std::string& pluginId, Presets& ps, const std::wstring& name) {
     if (name.empty()) return false;
     Preset p;
-    if (!presetFromJson(readTextFile(m_presetDir + L"\\" + presetFileName(name)), p)) return false;
+    if (!presetFromJson(readTextFile(presetDir(pluginId) + L"\\" + presetFileName(name)), p)) return false;
     if (p.name.empty()) p.name = name;
-    m_preset = std::move(p);
+    ps.preset = std::move(p);
     for (auto& g : m_grab) g = {};
-    for (auto& e : m_entries) e->drawnStyle = -1;
+    for (auto& e : m_entries) {
+        if (e->pluginId == pluginId) e->drawnStyle = -1;
+    }
     return true;
 }
 
-void WidgetHost::savePreset() {
-    if (m_preset.name.empty()) return;
-    if (!writeTextFile(m_presetDir + L"\\" + presetFileName(m_preset.name), presetToJson(m_preset))) {
-        LOG("widgets: couldn't save preset \"%ls\"", m_preset.name.c_str());
+Preset WidgetHost::defaultPreset(const std::string& pluginId) const {
+    Preset p;
+    p.name = L"Default";
+    // A few widgets everyone racing wants. They only show while driving.
+    if (pluginId == kBuiltinPluginId) {
+        for (const char* id : {"delta", "relative", "gear", "radar"}) p.widgets[id].enabled = true;
     }
+    return p;
+}
+
+void WidgetHost::ensurePresets() {
+    for (const std::string& id : pluginIds()) {
+        Presets& ps = presetsOf(id);
+        if (!ps.preset.name.empty()) continue;
+        CreateDirectoryW(presetDir(id).c_str(), nullptr);
+        loadPresetList(id, ps);
+        if (ps.names.empty()) {
+            ps.preset = defaultPreset(id);
+            savePreset(id);
+            loadPresetList(id, ps);
+            m_state.activePresets[id] = ps.preset.name;
+            saveState();
+            continue;
+        }
+        const auto it = m_state.activePresets.find(id);
+        if ((it == m_state.activePresets.end() || !loadPreset(id, ps, it->second)) && !loadPreset(id, ps, ps.names.front())) {
+            ps.preset = {};
+            ps.preset.name = ps.names.front();
+        }
+    }
+}
+
+void WidgetHost::migrateLegacyPresets() {
+    // Presets straight in widgets\presets are from before each plugin had its own: split them by plugin, keep
+    // the originals in presets\v1.
+    std::vector<std::wstring> files;
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((m_presetDir + L"\\*.json").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) files.push_back(fd.cFileName);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (files.empty()) return;
+    const std::wstring backup = m_presetDir + L"\\v1";
+    CreateDirectoryW(backup.c_str(), nullptr);
+    for (const auto& file : files) {
+        const std::wstring path = m_presetDir + L"\\" + file;
+        Preset old;
+        if (presetFromJson(readTextFile(path), old)) {
+            if (old.name.empty()) old.name = file.substr(0, file.size() - 5);
+            for (auto& [pluginId, p] : splitLegacyPreset(old)) {
+                CreateDirectoryW(presetDir(pluginId).c_str(), nullptr);
+                const std::wstring to = presetDir(pluginId) + L"\\" + presetFileName(p.name);
+                if (GetFileAttributesW(to.c_str()) == INVALID_FILE_ATTRIBUTES) writeTextFile(to, presetToJson(p));
+                if (old.name == m_state.legacyActivePreset) m_state.activePresets[pluginId] = p.name;
+                LOG("widgets: preset \"%ls\" -> %s", p.name.c_str(), pluginId.c_str());
+            }
+        }
+        MoveFileExW(path.c_str(), (backup + L"\\" + file).c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+    saveState();
+}
+
+void WidgetHost::savePreset(const std::string& pluginId) {
+    const Presets* ps = findPresets(pluginId);
+    if (!ps || ps->preset.name.empty()) return;
+    CreateDirectoryW(presetDir(pluginId).c_str(), nullptr);
+    if (!writeTextFile(presetDir(pluginId) + L"\\" + presetFileName(ps->preset.name), presetToJson(ps->preset))) {
+        LOG("widgets: couldn't save preset \"%ls\" of %s", ps->preset.name.c_str(), pluginId.c_str());
+    }
+    writeSettingsFile(pluginId);
+}
+
+void WidgetHost::writeSettingsFile(const std::string& pluginId) {
+    const PluginManifest* m = m_plugins.find(pluginId);
+    const Presets* ps = findPresets(pluginId);
+    if (!m || !ps) return;
+    if (!writeTextFile(m_plugins.settingsFile(pluginId), pluginSettingsJson(pluginId, ps->preset, m->settings, m->widgets))) {
+        LOG("widgets: couldn't write the settings of %s", pluginId.c_str());
+        return;
+    }
+    m_plugins.settingsChanged(pluginId);
 }
 
 void WidgetHost::saveState() {
     if (!writeTextFile(m_dir + L"\\widgets.json", stateToJson(m_state))) LOG("widgets: couldn't save widgets.json");
 }
 
-bool WidgetHost::activatePreset(const std::wstring& name) {
-    if (name == m_preset.name) return true;
-    if (m_saveAt >= 0) {
-        m_saveAt = -1;
-        savePreset();
+bool WidgetHost::activatePreset(const std::string& pluginId, const std::wstring& name) {
+    Presets& ps = presetsOf(pluginId);
+    if (name == ps.preset.name) return true;
+    if (ps.saveAt >= 0) {
+        ps.saveAt = -1;
+        savePreset(pluginId);
     }
-    if (!loadPreset(name)) return false;
-    m_state.activePreset = m_preset.name;
+    if (!loadPreset(pluginId, ps, name)) return false;
+    m_state.activePresets[pluginId] = ps.preset.name;
     saveState();
-    LOG("widgets: preset \"%ls\"", m_preset.name.c_str());
+    writeSettingsFile(pluginId);
+    LOG("widgets: %s: preset \"%ls\"", pluginId.c_str(), ps.preset.name.c_str());
     return true;
 }
 
-std::wstring WidgetHost::createPreset(const std::wstring& rawName) {
+std::wstring WidgetHost::createPreset(const std::string& pluginId, const std::wstring& rawName) {
+    Presets& ps = presetsOf(pluginId);
     std::wstring name = rawName;
     while (!name.empty() && iswspace(name.back())) name.pop_back();
     while (!name.empty() && iswspace(name.front())) name.erase(name.begin());
     if (name.empty()) return L"Type a name first.";
     if (name.size() > 40) return L"That's too long (40 characters at most).";
-    for (const auto& n : m_presetNames) {
+    for (const auto& n : ps.names) {
         if (_wcsicmp(n.c_str(), name.c_str()) == 0 || presetFileName(n) == presetFileName(name)) {
             return L"There's already a preset called that.";
         }
     }
-    if (m_saveAt >= 0) {
-        m_saveAt = -1;
-        savePreset();
+    if (ps.saveAt >= 0) {
+        ps.saveAt = -1;
+        savePreset(pluginId);
     }
-    m_preset.name = name;
-    m_preset.game.clear();  // the original keeps its game
-    savePreset();
-    loadPresetList();
-    m_state.activePreset = name;
+    ps.preset.name = name;
+    ps.preset.game.clear();  // the original keeps its game
+    savePreset(pluginId);
+    loadPresetList(pluginId, ps);
+    m_state.activePresets[pluginId] = name;
     saveState();
-    LOG("widgets: new preset \"%ls\"", name.c_str());
+    LOG("widgets: %s: new preset \"%ls\"", pluginId.c_str(), name.c_str());
     return {};
 }
 
-bool WidgetHost::deletePreset(const std::wstring& name) {
-    if (m_presetNames.size() <= 1) return false;  // always keep one
-    if (!DeleteFileW((m_presetDir + L"\\" + presetFileName(name)).c_str())) return false;
-    LOG("widgets: deleted preset \"%ls\"", name.c_str());
-    loadPresetList();
-    if (name == m_preset.name) {
-        m_saveAt = -1;
-        m_preset.name.clear();
-        if (!m_presetNames.empty()) activatePreset(m_presetNames.front());
+bool WidgetHost::deletePreset(const std::string& pluginId, const std::wstring& name) {
+    Presets& ps = presetsOf(pluginId);
+    if (ps.names.size() <= 1) return false;  // always keep one
+    if (!DeleteFileW((presetDir(pluginId) + L"\\" + presetFileName(name)).c_str())) return false;
+    LOG("widgets: %s: deleted preset \"%ls\"", pluginId.c_str(), name.c_str());
+    loadPresetList(pluginId, ps);
+    if (name == ps.preset.name) {
+        ps.saveAt = -1;
+        ps.preset.name.clear();
+        if (!ps.names.empty()) activatePreset(pluginId, ps.names.front());
     }
     return true;
+}
+
+const std::vector<OptionDef>& WidgetHost::settingsOf(const std::string& pluginId) const {
+    static const std::vector<OptionDef> kNone;
+    const PluginManifest* m = m_plugins.find(pluginId);
+    return m ? m->settings : kNone;
+}
+
+int WidgetHost::setting(const std::string& pluginId, size_t index) const {
+    const auto& defs = settingsOf(pluginId);
+    if (index >= defs.size()) return 0;
+    const auto& values = preset(pluginId).settings;
+    const auto it = values.find(defs[index].key);
+    return it != values.end() && it->second >= 0 && it->second < static_cast<int>(defs[index].choices.size())
+               ? it->second
+               : defs[index].defaultIndex;
+}
+
+void WidgetHost::setSetting(const std::string& pluginId, size_t index, int choice) {
+    const auto& defs = settingsOf(pluginId);
+    if (index >= defs.size()) return;
+    presetsOf(pluginId).preset.settings[defs[index].key] = std::clamp(choice, 0, static_cast<int>(defs[index].choices.size()) - 1);
+    changed(pluginId);
+}
+
+// ---- Thumbnails ------------------------------------------------------------------------------------------
+
+namespace {
+uint64_t mixHash(uint64_t h, uint64_t v) { return (h ^ (v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2))) * 0x100000001b3ull; }
+}  // namespace
+
+int WidgetHost::sampleEntry(const std::string& pluginId) const {
+    int first = -1;
+    for (const size_t i : entriesOf(pluginId)) {
+        if (first < 0) first = static_cast<int>(i);
+        if (placement(i).enabled) return static_cast<int>(i);
+    }
+    return first;
+}
+
+Thumbnail WidgetHost::widgetThumbnail(size_t i) const {
+    const Entry& e = *m_entries[i];
+    const Preset& p = preset(e.pluginId);
+    const auto options = optionsFor(e, placement(i));
+    Thumbnail t;
+    t.key = "w:" + e.key;
+    canvasSizeFor(e, options, p.style, t.width, t.height);
+    uint64_t h = mixHash(static_cast<uint64_t>(p.style), p.transparent ? 1 : 0);
+    for (const int o : options) h = mixHash(h, static_cast<uint64_t>(o));
+    // An external plugin's latest frame, now and then.
+    if (!e.builtin) h = mixHash(h, e.haveFrame ? 1 + static_cast<uint64_t>(m_now / 2) : 0);
+    t.version = h;
+    return t;
+}
+
+Thumbnail WidgetHost::themeThumbnail(const std::string& pluginId, Style style, bool transparent) const {
+    Thumbnail t;
+    const int i = sampleEntry(pluginId);
+    if (i < 0) return t;
+    const Entry& e = *m_entries[i];
+    const auto options = optionsFor(e, placement(i));
+    t.key = "t:" + std::to_string(static_cast<int>(style)) + (transparent ? ":1:" : ":0:") + e.key;
+    canvasSizeFor(e, options, style, t.width, t.height);
+    uint64_t h = mixHash(static_cast<uint64_t>(style), transparent ? 1 : 0);
+    for (const int o : options) h = mixHash(h, static_cast<uint64_t>(o));
+    t.version = mixHash(h, static_cast<uint64_t>(i));
+    return t;
+}
+
+void WidgetHost::paintThumbnail(const std::string& key, Canvas& cv) {
+    // "w:<plugin/widget>" as its preset shows it, "t:<style>:<transparent>:<plugin/widget>" in a theme.
+    std::string widgetKey;
+    Style style = Style::Standard;
+    bool transparent = false;
+    bool themed = false;
+    if (key.rfind("w:", 0) == 0) {
+        widgetKey = key.substr(2);
+    } else if (key.rfind("t:", 0) == 0 && key.size() > 6) {
+        style = static_cast<Style>(std::clamp(key[2] - '0', 0, kStyleCount - 1));
+        transparent = key[4] == '1';
+        widgetKey = key.substr(6);
+        themed = true;
+    }
+    const int i = find(widgetKey);
+    if (i < 0) return;
+    Entry& e = *m_entries[i];
+    if (!themed) {
+        style = preset(e.pluginId).style;
+        transparent = preset(e.pluginId).transparent;
+    }
+    const auto options = optionsFor(e, placement(i));
+    if (e.builtin) {
+        // Demo data from a fixed moment, so it doesn't change between draws.
+        if (m_demoSystem.version == 0) {
+            sys::makeDemo(100.0, m_demoSystem);
+            m_demoSystem.version = 1;
+            sim::makeDemo(100.0, m_thumbSim, m_thumbDerived);
+        }
+        cv.begin(style, transparent, 1.0f);
+        const DrawContext ctx{m_thumbSim, m_thumbDerived, options, 100.0, &m_demoSystem};
+        e.builtin->draw(cv, ctx);
+        cv.end();
+        return;
+    }
+    cv.begin(style, transparent, 1.0f);
+    const float w = cv.width(), h = cv.height();
+    if (e.haveFrame && e.pixels.size() >= static_cast<size_t>(e.info.width) * e.info.height * 4) {
+        winrt::com_ptr<ID2D1Bitmap1> bitmap;
+        const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                                                   D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (SUCCEEDED(cv.d2d()->CreateBitmap({static_cast<UINT32>(e.info.width), static_cast<UINT32>(e.info.height)},
+                                             e.pixels.data(), static_cast<UINT32>(e.info.width) * 4, &props, bitmap.put()))) {
+            cv.d2d()->DrawBitmap(bitmap.get(), {0, 0, w, h}, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+        }
+    } else {
+        cv.plate({0, 0, w, h});
+        const float size = std::clamp(h * 0.16f, 16.0f, 40.0f);
+        cv.text(e.info.name, {24, h * 0.5f - size * 1.3f, w - 24, h * 0.5f}, size, colors::kText, Align::Center);
+        cv.text(L"No picture until it shows", {24, h * 0.5f, w - 24, h * 0.5f + size * 1.2f}, size * 0.7f, colors::kDim,
+                Align::Center);
+    }
+    cv.end();
 }
 
 // ---- Plugins ---------------------------------------------------------------------------------------------
@@ -750,40 +1017,63 @@ bool WidgetHost::deletePreset(const std::wstring& name) {
 bool WidgetHost::pluginEnabled(const std::string& id) const {
     const auto it = m_state.pluginsEnabled.find(id);
     if (it != m_state.pluginsEnabled.end()) return it->second;
-    return id == kBuiltinPluginId;  // ours is on by default, imported ones are off until switched on
+    return isBuiltinPlugin(id);  // ours are on by default, imported ones are off until switched on
 }
 
 void WidgetHost::setPluginEnabled(const std::string& id, bool on) {
     m_state.pluginsEnabled[id] = on;
     saveState();
-    if (id != kBuiltinPluginId) m_plugins.setEnabled(id, on);
+    if (!isBuiltinPlugin(id)) m_plugins.setEnabled(id, on);
     LOG("widgets: plugin %s %s", id.c_str(), on ? "on" : "off");
 }
 
 std::vector<PluginRow> WidgetHost::pluginRows() const {
     std::vector<PluginRow> out;
+    auto counts = [&](PluginRow& r) {
+        for (const size_t i : entriesOf(r.id)) {
+            ++r.widgets;
+            if (placement(i).enabled) ++r.widgetsOn;
+        }
+        r.hasSettings = !settingsOf(r.id).empty();
+    };
     PluginRow ours;
     ours.id = kBuiltinPluginId;
     ours.name = L"Sim racing";
-    ours.detail = L"Built in · Le Mans Ultimate";
-    ours.description = L"Delta, lap times, relative, standings, fuel, tyres, inputs, gear and radar";
+    ours.author = L"Built in · Le Mans Ultimate";
+    ours.description = L"Delta, lap times, relative, standings, fuel and energy, tyres, inputs, gear and revs, a proximity "
+                       L"radar and damage, from Le Mans Ultimate's telemetry. They show while you're on track.";
     ours.builtin = true;
     ours.enabled = pluginEnabled(ours.id);
     ours.running = ours.enabled;
     ours.status = ours.enabled ? L"On" : L"Off";
+    counts(ours);
     out.push_back(ours);
+    PluginRow system;
+    system.id = kSystemPluginId;
+    system.name = L"System";
+    system.author = L"Built in";
+    system.description = L"Frame rate and frame time, stability, the headset's settings, GPU, CPU, memory, a clock and the "
+                         L"session time. They show whenever the screens are hidden, in a game or not.";
+    system.builtin = true;
+    system.enabled = pluginEnabled(system.id);
+    system.running = system.enabled;
+    system.status = system.enabled ? L"On" : L"Off";
+    counts(system);
+    out.push_back(system);
     for (const auto& m : m_plugins.plugins()) {
         PluginRow r;
         r.id = m.id;
         r.name = m.name;
-        r.detail = m.version.empty() ? L"" : L"v" + m.version;
-        if (!m.author.empty()) r.detail += (r.detail.empty() ? L"" : L" · ") + m.author;
+        r.version = m.version;
+        r.author = m.author;
         r.description = m.description;
+        r.folder = m.folder;
         r.enabled = pluginEnabled(m.id);
         const auto status = m_plugins.status(m.id);
         r.running = status == PluginHost::Status::Running;
         r.failed = status == PluginHost::Status::Failed || status == PluginHost::Status::Crashed;
         r.status = m_plugins.statusText(m.id);
+        counts(r);
         out.push_back(r);
     }
     return out;
@@ -791,10 +1081,12 @@ std::vector<PluginRow> WidgetHost::pluginRows() const {
 
 void WidgetHost::rescanPlugins() {
     m_plugins.scan(m_pluginDir);
+    rebuildEntries();
+    ensurePresets();
     for (const auto& m : m_plugins.plugins()) {
+        writeSettingsFile(m.id);
         if (pluginEnabled(m.id)) m_plugins.setEnabled(m.id, true);
     }
-    rebuildEntries();
 }
 
 std::wstring WidgetHost::installPlugin(const std::wstring& source, bool& ok) {
@@ -809,7 +1101,7 @@ std::wstring WidgetHost::installPlugin(const std::wstring& source, bool& ok) {
     }
     rescanPlugins();
     const PluginManifest* m = m_plugins.find(id);
-    return L"Installed " + (m ? m->name : fromUtf8(id)) + L". Switch it on in the list to start it.";
+    return L"Installed " + (m ? m->name : fromUtf8(id)) + L". Switch it on to start it.";
 }
 
 std::wstring WidgetHost::removePlugin(const std::string& id, bool& ok) {

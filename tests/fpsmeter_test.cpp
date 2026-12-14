@@ -69,26 +69,56 @@ static void tones() {
     CHECK(fpsTone(12, 0) == 0);  // unknown refresh rate
 }
 
-static void placement() {
-    const float aspect = 0.5f;
-    for (int c = 0; c < kFpsCornerCount; ++c) {
-        const auto corner = static_cast<FpsCorner>(c);
-        const HudPlacement p = fpsHudPlacement(corner, 1, aspect);
-        const bool left = corner == FpsCorner::TopLeft || corner == FpsCorner::BottomLeft;
-        const bool top = corner == FpsCorner::TopLeft || corner == FpsCorner::TopRight;
-        CHECK((p.pose.position.x < 0) == left);
-        CHECK((p.pose.position.y > 0) == top);
-        CHECK(near(p.pose.position.z, -1.0, 1e-6));
-        // Parallel to the face (edges level in the view): no rotation.
-        const Vec3 normal = rotate(p.pose.orientation, {0, 0, 1});
-        CHECK(near(normal.z, 1.0, 1e-6));
-        CHECK(near(p.heightM, p.widthM * aspect, 1e-6));
-    }
-    const float small = fpsHudPlacement(FpsCorner::TopLeft, 0, aspect).widthM;
-    const float medium = fpsHudPlacement(FpsCorner::TopLeft, 1, aspect).widthM;
-    const float large = fpsHudPlacement(FpsCorner::TopLeft, 2, aspect).widthM;
-    CHECK(small < medium && medium < large);
-    CHECK(fpsHudPlacement(FpsCorner::TopLeft, 9, aspect).widthM == large);  // clamped
+static void historySummary() {
+    FpsHistory h(60);
+    CHECK(!h.summary(0, 60, 90).valid);
+    // 50 s at 90 fps, then 10 s at 45 with Smart Smoothing, a reading every half second.
+    double t = 0;
+    for (; t < 50; t += 0.5) h.add(t, 90, false);
+    for (; t < 60; t += 0.5) h.add(t, 45, true);
+    const FpsSummary s = h.summary(60, 60, 90);
+    CHECK(s.valid);
+    CHECK(near(s.seconds, 60, 0.01));
+    CHECK(near(s.average, 82.5, 0.01));
+    CHECK(near(s.minimum, 45));
+    CHECK(near(s.low1, 45));
+    CHECK(near(s.fullRate, 50.0 / 60, 0.001));
+    CHECK(near(s.smoothing, 10.0 / 60, 0.001));
+    // Only the last 30 s: 20 at 90, 10 at 45.
+    const FpsSummary half = h.summary(60, 30, 90);
+    CHECK(near(half.seconds, 30, 0.01));
+    CHECK(near(half.average, 75, 0.01));
+}
+
+static void historyLowAndGaps() {
+    FpsHistory h(60);
+    // One short dip in a minute: the 1% low finds it, the average barely moves.
+    for (int i = 0; i < 240; ++i) h.add(i * 0.25, i == 100 ? 30.0f : 90.0f, false);
+    const FpsSummary s = h.summary(60, 60, 90);
+    CHECK(near(s.minimum, 30));
+    CHECK(near(s.low1, 90));  // a quarter second of 60 s is under 1%
+    // Unknown readings and pauses don't count as time.
+    FpsHistory g(60);
+    g.add(0, 90, false);
+    g.add(1, 0, false);       // unknown for the next 9 s
+    g.add(10, 60, false);
+    const FpsSummary gs = g.summary(11, 60, 90);
+    CHECK(near(gs.seconds, 2, 0.01));
+    CHECK(near(gs.average, 75, 0.01));
+    // A reading stands for at most a second when sampling stopped.
+    FpsHistory p(60);
+    p.add(0, 90, false);
+    CHECK(near(p.summary(30, 60, 90).seconds, 1, 0.01));
+}
+
+static void historyKeepsAMinute() {
+    FpsHistory h(60);
+    for (int i = 0; i <= 400; ++i) h.add(i * 0.5, 90, false);
+    CHECK(h.points().front().t >= 200 - 60);
+    h.add(10, 90, false);  // back in time: starts over
+    CHECK(h.points().size() == 1);
+    h.add(10, 45, false);  // same instant: replaces
+    CHECK(h.points().size() == 1 && near(h.points().back().fps, 45));
 }
 
 int main() {
@@ -97,7 +127,9 @@ int main() {
     gapStartsOver();
     sameInstantIgnored();
     tones();
-    placement();
+    historySummary();
+    historyLowAndGaps();
+    historyKeepsAMinute();
     if (g_failures == 0) std::printf("fpsmeter_test: all passed\n");
     return g_failures == 0 ? 0 : 1;
 }

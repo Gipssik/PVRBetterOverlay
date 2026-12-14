@@ -23,23 +23,23 @@ struct Theme {
     const wchar_t* numberFamily;
     DWRITE_FONT_STRETCH numberStretch;
     int weightShift;          // added to weights above minWeight: lighter type
-    int minWeight;            // nothing thinner (Float has no panel behind its text)
+    int minWeight;            // nothing thinner
 };
 
 const Theme& theme(Style s) {
     static const Theme kThemes[kStyleCount] = {
-        // Minimal
-        {{0.055f, 0.06f, 0.07f, 0.72f}, 10, {1, 1, 1, 0.07f}, 1.5f, 0.5f, {0.47f, 0.65f, 0.95f, 1}, L"Segoe UI",
+        // Standard
+        {{0.055f, 0.06f, 0.07f, 0.84f}, 10, {1, 1, 1, 0.07f}, 1.5f, 0.5f, {0.47f, 0.65f, 0.95f, 1}, L"Segoe UI",
          DWRITE_FONT_STRETCH_NORMAL, L"Bahnschrift", DWRITE_FONT_STRETCH_NORMAL, -200, 400},
-        // Broadcast
-        {{0.02f, 0.035f, 0.06f, 0.86f}, 0, {1, 1, 1, 0}, 0, 0, {0.25f, 0.60f, 1.0f, 1}, L"Bahnschrift",
+        // Detailed
+        {{0.02f, 0.035f, 0.06f, 0.90f}, 0, {1, 1, 1, 0}, 0, 0, {0.25f, 0.60f, 1.0f, 1}, L"Bahnschrift",
          DWRITE_FONT_STRETCH_SEMI_CONDENSED, L"Bahnschrift", DWRITE_FONT_STRETCH_SEMI_CONDENSED, -100, 400},
-        // Instrument
-        {{0, 0, 0, 0.88f}, 4, {0.30f, 0.32f, 0.35f, 1}, 2, 0.25f, {1.0f, 0.72f, 0.16f, 1}, L"Bahnschrift",
+        // Large
+        {{0, 0, 0, 0.92f}, 4, {0.30f, 0.32f, 0.35f, 1}, 2, 0.25f, {1.0f, 0.72f, 0.16f, 1}, L"Bahnschrift",
          DWRITE_FONT_STRETCH_SEMI_CONDENSED, L"Bahnschrift", DWRITE_FONT_STRETCH_CONDENSED, -100, 400},
-        // Float
-        {{0, 0, 0, 0}, 0, {1, 1, 1, 0}, 0, 0.5f, {0.47f, 0.68f, 1.0f, 1}, L"Segoe UI", DWRITE_FONT_STRETCH_NORMAL,
-         L"Bahnschrift", DWRITE_FONT_STRETCH_NORMAL, -100, 500},
+        // Minimal
+        {{0.07f, 0.075f, 0.09f, 0.80f}, 22, {1, 1, 1, 0}, 0, 0.8f, {0.50f, 0.78f, 0.95f, 1}, L"Segoe UI",
+         DWRITE_FONT_STRETCH_NORMAL, L"Bahnschrift", DWRITE_FONT_STRETCH_NORMAL, -200, 400},
     };
     return kThemes[std::clamp(static_cast<int>(s), 0, kStyleCount - 1)];
 }
@@ -47,12 +47,33 @@ const Theme& theme(Style s) {
 
 const wchar_t* styleName(Style style) {
     switch (style) {
+        case Style::Standard: return L"Standard";
+        case Style::Detailed: return L"Detailed";
+        case Style::Large: return L"Large";
         case Style::Minimal: return L"Minimal";
-        case Style::Broadcast: return L"Broadcast";
-        case Style::Instrument: return L"Instrument";
-        case Style::Float: return L"Float";
     }
-    return L"Minimal";
+    return L"Standard";
+}
+
+const wchar_t* styleDescription(Style style) {
+    switch (style) {
+        case Style::Standard: return L"The usual numbers";
+        case Style::Detailed: return L"Everything, compact";
+        case Style::Large: return L"The key numbers, big";
+        case Style::Minimal: return L"Just the numbers";
+    }
+    return L"";
+}
+
+const Metrics& metricsFor(Style style) {
+    //                                 pad headTop headH rowH label value big  detail
+    static const Metrics kMetrics[kStyleCount] = {
+        {24, 16, 30, 50, 24, 30, 72, Detail::Normal},     // Standard
+        {16, 10, 26, 38, 19, 24, 54, Detail::Full},       // Detailed
+        {32, 22, 36, 66, 28, 42, 104, Detail::Essential}, // Large
+        {18, 0, 0, 44, 20, 30, 64, Detail::Bare},         // Minimal
+    };
+    return kMetrics[std::clamp(static_cast<int>(style), 0, kStyleCount - 1)];
 }
 
 Rgba mix(const Rgba& a, const Rgba& b, float k) {
@@ -96,9 +117,15 @@ Rgba temperatureColor(float c, float ideal) {
     return mix(colors::kWarn, colors::kBad, (t - 0.7f) / 0.5f);
 }
 
-void Canvas::begin(Style style, float opacity) {
+void Canvas::begin(Style style, bool transparent, float opacity) {
     m_style = style;
-    m_surface.beginDraw();
+    m_transparent = transparent;
+    if (m_surface) {
+        m_surface->beginDraw();
+    } else {
+        d2d()->SetTransform(D2D1::Matrix3x2F::Identity());
+        d2d()->Clear(D2D1_COLOR_F{0, 0, 0, 0});
+    }
     m_layer = opacity < 0.999f;
     if (m_layer) {
         d2d()->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -114,7 +141,7 @@ void Canvas::dropOpacity() {
 
 bool Canvas::end() {
     dropOpacity();
-    return m_surface.endDraw();
+    return m_surface ? m_surface->endDraw() : true;
 }
 
 Rgba Canvas::accent() const { return theme(m_style).accent; }
@@ -124,7 +151,7 @@ float Canvas::round(float radius) const { return radius * theme(m_style).roundSc
 // Stacked rounded rectangles, each a little smaller, so the alpha builds up from almost nothing at the edge
 // to `target` inside the feather band: an edge that fades into the scene.
 void Canvas::feathered(const D2D1_RECT_F& r, const Rgba& color, float target, float feather, float radius) {
-    auto* brush = m_surface.brush();
+    auto* brush = this->brush();
     constexpr int kSteps = 12;
     const float each = 1.0f - std::pow(1.0f - target, 1.0f / kSteps);
     for (int i = 0; i < kSteps; ++i) {
@@ -140,12 +167,12 @@ void Canvas::plate(const D2D1_RECT_F& rect) {
     const Theme& t = theme(m_style);
     // A little in from the canvas edge, so the edge is anti-aliased instead of cut by the texture's border.
     const D2D1_RECT_F r = inset(rect, 2);
-    if (m_style == Style::Float) {
+    if (m_transparent) {
         // Just enough darkness to ground the content, with a wide fade so there's no visible edge.
         feathered(r, {0, 0, 0, 1}, 0.30f, std::min({(r.right - r.left) * 0.25f, (r.bottom - r.top) * 0.35f, 70.0f}), 36);
         return;
     }
-    auto* brush = m_surface.brush();
+    auto* brush = this->brush();
     brush->SetColor(d2(t.plate));
     if (t.radius > 0) {
         d2d()->FillRoundedRectangle({r, t.radius, t.radius}, brush);
@@ -157,7 +184,7 @@ void Canvas::plate(const D2D1_RECT_F& rect) {
         brush->SetColor(d2(t.border));
         d2d()->DrawRoundedRectangle({b, t.radius, t.radius}, brush, t.borderWidth);
     }
-    if (m_style == Style::Broadcast) {
+    if (m_style == Style::Detailed) {
         // The accent strip along the top.
         brush->SetColor(d2(t.accent));
         d2d()->FillRectangle({r.left, r.top, r.right, r.top + 4}, brush);
@@ -171,15 +198,23 @@ void Canvas::halo(const D2D1_RECT_F& r, float alpha) {
 
 void Canvas::heading(const std::wstring& s, const D2D1_RECT_F& r) {
     const float size = r.bottom - r.top;
-    if (m_style == Style::Broadcast) {
+    if (m_style == Style::Detailed) {
         // A short accent tick in front, white condensed type.
         fill({r.left, r.top + size * 0.22f, r.left + 4, r.bottom - size * 0.18f}, accent());
         text(s, {r.left + 14, r.top, r.right, r.bottom}, size * 0.78f, colors::kText, Align::Left, Font::Label,
              DWRITE_FONT_WEIGHT_SEMI_BOLD);
         return;
     }
-    const Rgba c = m_style == Style::Instrument ? Rgba{0.62f, 0.64f, 0.68f, 1} : colors::kDim;
+    const Rgba c = m_style == Style::Large ? Rgba{0.62f, 0.64f, 0.68f, 1} : colors::kDim;
     text(s, r, size * 0.72f, c, Align::Left, Font::Label, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+}
+
+void Canvas::title(const std::wstring& s, const std::wstring& note, const Rgba& noteColor, Font noteFont) {
+    const Metrics& m = metrics();
+    if (m.headH <= 0) return;
+    const D2D1_RECT_F r{m.pad, m.headTop, width() - m.pad, m.headTop + m.headH};
+    heading(s, r);
+    if (!note.empty()) text(note, r, m.headH * 0.66f, noteColor, Align::Right, noteFont, DWRITE_FONT_WEIGHT_NORMAL);
 }
 
 void Canvas::separator(float x0, float x1, float y, float alpha) {
@@ -194,9 +229,9 @@ void Canvas::separator(float x0, float x1, float y, float alpha) {
 }
 
 void Canvas::fill(const D2D1_RECT_F& r, const Rgba& color, float radius) {
-    auto* brush = m_surface.brush();
+    auto* brush = this->brush();
     radius = round(radius);
-    if (m_style == Style::Float && color.a > 0.3f) {
+    if (m_transparent && color.a > 0.3f) {
         // Ground solid shapes with a soft halo.
         brush->SetColor({0, 0, 0, 0.22f * color.a});
         d2d()->FillRoundedRectangle({inset(r, -3), radius + 3, radius + 3}, brush);
@@ -210,7 +245,7 @@ void Canvas::fill(const D2D1_RECT_F& r, const Rgba& color, float radius) {
 }
 
 void Canvas::outline(const D2D1_RECT_F& r, const Rgba& color, float width, float radius) {
-    auto* brush = m_surface.brush();
+    auto* brush = this->brush();
     brush->SetColor(d2(color));
     radius = round(radius);
     d2d()->DrawRoundedRectangle({r, radius, radius}, brush, width);
@@ -231,8 +266,8 @@ void Canvas::bar(const D2D1_RECT_F& r, float fraction, const Rgba& color, bool v
 }
 
 void Canvas::line(D2D1_POINT_2F a, D2D1_POINT_2F b, const Rgba& color, float width) {
-    auto* brush = m_surface.brush();
-    if (m_style == Style::Float) {
+    auto* brush = this->brush();
+    if (m_transparent) {
         brush->SetColor({0, 0, 0, 0.25f * color.a});
         d2d()->DrawLine(a, b, brush, width + 5);
     }
@@ -252,8 +287,8 @@ void Canvas::polyline(const std::vector<D2D1_POINT_2F>& points, const Rgba& colo
     sink->AddLines(points.data() + 1, static_cast<UINT32>(points.size() - 1));
     sink->EndFigure(D2D1_FIGURE_END_OPEN);
     sink->Close();
-    auto* brush = m_surface.brush();
-    if (m_style == Style::Float) {
+    auto* brush = this->brush();
+    if (m_transparent) {
         brush->SetColor({0, 0, 0, 0.22f * color.a});
         d2d()->DrawGeometry(path.get(), brush, width + 5);
     }
@@ -262,14 +297,14 @@ void Canvas::polyline(const std::vector<D2D1_POINT_2F>& points, const Rgba& colo
 }
 
 void Canvas::circle(D2D1_POINT_2F c, float radius, const Rgba& color) {
-    auto* brush = m_surface.brush();
+    auto* brush = this->brush();
     brush->SetColor(d2(color));
     d2d()->FillEllipse({c, radius, radius}, brush);
 }
 
 void Canvas::ring(D2D1_POINT_2F c, float radius, const Rgba& color, float width) {
-    auto* brush = m_surface.brush();
-    if (m_style == Style::Float) {
+    auto* brush = this->brush();
+    if (m_transparent) {
         brush->SetColor({0, 0, 0, 0.22f * color.a});
         d2d()->DrawEllipse({c, radius, radius}, brush, width + 5);
     }
@@ -299,14 +334,16 @@ void Canvas::glow(const D2D1_RECT_F& r, const Rgba& c) {
 IDWriteTextFormat* Canvas::format(float size, Font font, DWRITE_FONT_WEIGHT weight, Align align) {
     const Theme& t = theme(m_style);
     const int asked = static_cast<int>(weight);
-    const int w = std::clamp(asked > t.minWeight ? std::max(t.minWeight, asked + t.weightShift) : t.minWeight, 300, 900);
+    // Without a panel behind it, thin type gets lost: nothing below medium.
+    const int minWeight = m_transparent ? std::max(t.minWeight, 500) : t.minWeight;
+    const int w = std::clamp(asked > minWeight ? std::max(minWeight, asked + t.weightShift) : minWeight, 300, 900);
     const auto key = std::make_tuple(static_cast<int>(size * 4), static_cast<int>(font), w, static_cast<int>(align),
                                      static_cast<int>(m_style));
     auto it = m_formats.find(key);
     if (it != m_formats.end()) return it->second.get();
     const bool number = font == Font::Number;
     winrt::com_ptr<IDWriteTextFormat> f;
-    winrt::check_hresult(m_surface.dwrite()->CreateTextFormat(
+    winrt::check_hresult(m_target.dwrite->CreateTextFormat(
         number ? t.numberFamily : t.labelFamily, nullptr, static_cast<DWRITE_FONT_WEIGHT>(w), DWRITE_FONT_STYLE_NORMAL,
         number ? t.numberStretch : t.labelStretch, size, L"en-us", f.put()));
     f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -316,7 +353,7 @@ IDWriteTextFormat* Canvas::format(float size, Font font, DWRITE_FONT_WEIGHT weig
     f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     // Long names end in an ellipsis instead of spilling over the next column.
     winrt::com_ptr<IDWriteInlineObject> ellipsis;
-    m_surface.dwrite()->CreateEllipsisTrimmingSign(f.get(), ellipsis.put());
+    m_target.dwrite->CreateEllipsisTrimmingSign(f.get(), ellipsis.put());
     const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
     f->SetTrimming(&trimming, ellipsis.get());
     return m_formats.emplace(key, f).first->second.get();
@@ -324,7 +361,7 @@ IDWriteTextFormat* Canvas::format(float size, Font font, DWRITE_FONT_WEIGHT weig
 
 float Canvas::measure(const std::wstring& s, float size, Font font, DWRITE_FONT_WEIGHT weight) {
     winrt::com_ptr<IDWriteTextLayout> layout;
-    m_surface.dwrite()->CreateTextLayout(s.c_str(), static_cast<UINT32>(s.size()), format(size, font, weight, Align::Left),
+    m_target.dwrite->CreateTextLayout(s.c_str(), static_cast<UINT32>(s.size()), format(size, font, weight, Align::Left),
                                          4000, 1000, layout.put());
     DWRITE_TEXT_METRICS m{};
     layout->GetMetrics(&m);
@@ -334,10 +371,10 @@ float Canvas::measure(const std::wstring& s, float size, Font font, DWRITE_FONT_
 void Canvas::text(const std::wstring& s, const D2D1_RECT_F& r, float size, const Rgba& color, Align align, Font font,
                   DWRITE_FONT_WEIGHT weight) {
     if (s.empty()) return;
-    auto* brush = m_surface.brush();
+    auto* brush = this->brush();
     IDWriteTextFormat* f = format(size, font, weight, align);
     const auto n = static_cast<UINT32>(s.size());
-    if (m_style == Style::Float) {
+    if (m_transparent) {
         // No panel behind: a soft dark halo all around keeps it readable over anything.
         brush->SetColor({0, 0, 0, (size < 30 ? 0.16f : 0.24f) * color.a});
         const float k = std::max(1.0f, size * 0.045f);

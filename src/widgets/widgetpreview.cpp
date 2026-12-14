@@ -1,4 +1,4 @@
-// --preview-widgets <dir>: every built-in widget with demo data, once per style, composited over a busy
+// --preview-widgets <dir>: every built-in widget with demo data, once per theme (panel and transparent), over a busy
 // background (bright and dark areas) so readability and the soft edges can be judged without a headset.
 
 #include <d3d11.h>
@@ -29,9 +29,11 @@ int runWidgetPreview(const std::wstring& outDir) {
                                            nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, ctx.put()));
     sim::Snapshot snap;
     sim::Derived derived;
+    sys::Snapshot system;
 
-    // Every widget with its default options, plus the Inputs variants.
+    // Every widget with its default options, plus the variants of Inputs, CPU and Clock.
     auto list = makeRacingWidgets();
+    for (auto& w : makeSystemWidgets()) list.push_back(std::move(w));
     struct Item {
         size_t widget;
         std::vector<int> options;
@@ -46,37 +48,43 @@ int runWidgetPreview(const std::wstring& outDir) {
             items.push_back({i, {0, 1, 1}, nullptr});  // bars + wheel, no clutch
             items.push_back({i, {1, 0, 0}, nullptr});  // graph + bar
         }
+        if (list[i]->info().id == "cpu") items.push_back({i, {1}, nullptr});         // every thread
+        if (list[i]->info().id == "clock") items.push_back({i, {1, 1, 1}, nullptr});  // 12 h, seconds, date
     }
-    // Shelves on the sheet, drawn at half size.
-    constexpr int kSheetW = 2200;
-    float x = 30, y = 30, rowH = 0;
-    for (auto& it : items) {
-        int w = 0, h = 0;
-        list[it.widget]->canvasSize(it.options, w, h);
-        it.surface = std::make_unique<UiSurface>();
-        if (!it.surface->initialize(nullptr, device.get(), ctx.get(), w, h)) return 1;
-        if (x + w * 0.5f > kSheetW - 30) {
-            x = 30;
-            y += rowH + 30;
-            rowH = 0;
+    // Each theme with a panel and transparent; widget sizes follow the theme, so the shelves are laid out each time.
+    for (int variant = 0; variant < kStyleCount * 2; ++variant) {
+        const Style style = static_cast<Style>(variant / 2);
+        const bool transparent = variant % 2 == 1;
+        // Shelves on the sheet, drawn at half size.
+        constexpr int kSheetW = 2200;
+        float x = 30, y = 30, rowH = 0;
+        for (auto& it : items) {
+            int w = 0, h = 0;
+            list[it.widget]->canvasSize(it.options, style, w, h);
+            it.surface = std::make_unique<UiSurface>();
+            if (!it.surface->initialize(nullptr, device.get(), ctx.get(), w, h)) return 1;
+            if (x + w * 0.5f > kSheetW - 30) {
+                x = 30;
+                y += rowH + 30;
+                rowH = 0;
+            }
+            it.x = x;
+            it.y = y;
+            x += w * 0.5f + 30;
+            rowH = std::max(rowH, h * 0.5f);
         }
-        it.x = x;
-        it.y = y;
-        x += w * 0.5f + 30;
-        rowH = std::max(rowH, h * 0.5f);
-    }
-    const int kSheetH = static_cast<int>(y + rowH + 30);
-    UiSurface sheet;
-    if (!sheet.initialize(nullptr, device.get(), ctx.get(), kSheetW, kSheetH)) return 1;
+        const int kSheetH = static_cast<int>(y + rowH + 30);
+        UiSurface sheet;
+        if (!sheet.initialize(nullptr, device.get(), ctx.get(), kSheetW, kSheetH)) return 1;
 
-    for (int style = 0; style < kStyleCount; ++style) {
         for (auto& it : items) {
             Canvas cv(*it.surface);
             // A few seconds of frames first, so traces and smoothing have a history.
             for (double t = 7.0; t <= 12.0001; t += 1.0 / 30) {
                 sim::makeDemo(t, snap, derived);
-                const DrawContext dc{snap, derived, it.options, t};
-                cv.begin(static_cast<Style>(style), 1.0f);
+                sys::makeDemo(t, system);
+                const DrawContext dc{snap, derived, it.options, t, &system};
+                cv.begin(style, transparent, 1.0f);
                 list[it.widget]->draw(cv, dc);
                 cv.end();
             }
@@ -105,7 +113,8 @@ int runWidgetPreview(const std::wstring& outDir) {
             d2d->DrawBitmap(bmp.get(), {it.x, it.y, it.x + w, it.y + h}, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
         }
         sheet.endDraw();
-        const std::wstring path = outDir + L"\\widgets_" + styleName(static_cast<Style>(style)) + L".bmp";
+        const std::wstring path =
+            outDir + L"\\widgets_" + styleName(style) + (transparent ? L"_transparent" : L"") + L".bmp";
         if (!saveTextureBmp(device.get(), ctx.get(), sheet.canvas(), {kSheetW, kSheetH}, path)) return 1;
         LOG("preview: %ls", path.c_str());
     }
@@ -189,7 +198,7 @@ int runInstallPlugin(const std::wstring& source) {
         fwprintf(stderr, L"%ls\n", error.c_str());
         return 1;
     }
-    wprintf(L"Installed %hs. Switch it on in the overlay: Widgets > Plugins.\n", id.c_str());
+    wprintf(L"Installed %hs. Switch it on in the overlay: Plugins on the toolbar.\n", id.c_str());
     return 0;
 }
 

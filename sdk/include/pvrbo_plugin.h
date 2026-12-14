@@ -47,7 +47,9 @@ typedef struct PvrboFrameHeader {
     uint32_t stride;              /* bytes per row: width * 4 */
     volatile uint32_t host_flags; /* PVRBO_SHOWN | PVRBO_EDITING | PVRBO_DRIVING, written by the overlay */
     volatile uint32_t frame_seq;  /* written by the plugin: odd while writing, even when a frame is complete */
-    uint32_t reserved[9];
+    volatile uint32_t settings_seq; /* bumped by the overlay each time it rewrites the settings file
+                                       (PVRBO_SETTINGS_FILE): read it again when this changes */
+    uint32_t reserved[8];
 } PvrboFrameHeader;               /* 64 bytes; the pixels follow */
 
 #ifdef __cplusplus

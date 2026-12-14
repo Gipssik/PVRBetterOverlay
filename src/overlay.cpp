@@ -38,7 +38,9 @@ constexpr float kMinQuality = 0.5f, kMaxQuality = 2.0f;  // render scale sliders
 constexpr double kIdleSampleSeconds = 0.1;
 constexpr double kIdleConfigReadSeconds = 10.0;  // picks up Pimax Play changes to the timeout
 constexpr int kDefaultScreenOffSeconds = 120;     // Pimax's default screen_off_timeout_second
-constexpr double kFpsSampleSeconds = 0.5;         // FPS counter refresh
+constexpr double kFpsSampleSeconds = 0.5;         // System widgets: frame rate and Smart Smoothing reads
+constexpr double kGpuLoadReadSeconds = 1.0;       // pi_server's GPU load (for GPUs without NVML)
+constexpr double kHeadsetRefreshSeconds = 30.0;   // Pimax settings for the Headset widget
 
 pvrPosef toPvr(const Pose& p) {
     pvrPosef out{};
@@ -75,7 +77,8 @@ Overlay::~Overlay() {
     m_gamesPanel.shutdown();
     m_settingsPanel.shutdown();
     m_keyboardPanel.shutdown();
-    m_fpsHud.shutdown();
+    m_system.shutdown();
+    m_batteries.setActive(false);
     m_widgetsPanel.shutdown();
     m_widgets.shutdown();
     m_widgetGroup.eye.shutdown();
@@ -111,6 +114,7 @@ bool Overlay::initialize() {
     if (pvr_getHmdInfo(m_session, &hmd) == pvr_success) {
         LOG("HMD: %s (%s) %dx%d fw %d.%d", hmd.ProductName, hmd.Manufacturer, hmd.Resolution.w, hmd.Resolution.h,
             hmd.FirmwareMajor, hmd.FirmwareMinor);
+        m_hmdName.assign(hmd.ProductName, hmd.ProductName + strnlen(hmd.ProductName, sizeof hmd.ProductName));
     }
 
     // The runtime doesn't report display_blank back (reads -1), so after a restart while the screen was
@@ -132,9 +136,9 @@ bool Overlay::initialize() {
         m_gamesPanelOk = m_gamesPanel.initialize(m_session, m_device.get(), m_context.get());
         m_settingsPanelOk = m_settingsPanel.initialize(m_session, m_device.get(), m_context.get());
         m_keyboardPanelOk = m_keyboardPanel.initialize(m_session, m_device.get(), m_context.get());
-        m_fpsHudOk = m_fpsHud.initialize(m_session, m_device.get(), m_context.get());
         m_widgetsPanelOk = m_widgetsPanel.initialize(m_session, m_device.get(), m_context.get());
         m_widgetsOk = m_widgets.initialize(m_session, m_device.get(), m_context.get());
+        m_widgetsPanel.setThumbnailPainter([this](const std::string& key, widgets::Canvas& cv) { m_widgets.paintThumbnail(key, cv); });
         m_windowsPanelOk = m_windowsPanel.initialize(m_session, m_device.get(), m_context.get());
         m_noticeOk = m_notice.initialize(m_session, m_device.get(), m_context.get());
         m_windowsOk = m_windows.initialize(m_session, m_device.get(), m_context.get(), m_winrtDevice, m_settings.srgb);
@@ -162,6 +166,7 @@ bool Overlay::createDevice() {
         if (desc.AdapterLuid.LowPart == luid.LowPart && desc.AdapterLuid.HighPart == luid.HighPart) {
             adapter = candidate;
             LOG("using headset adapter: %ls", desc.Description);
+            m_system.setAdapter(desc.AdapterLuid, desc.Description, desc.DedicatedVideoMemory, desc.VendorId);
             break;
         }
     }
@@ -393,17 +398,50 @@ void Overlay::togglePassthrough() {
 
 // Whether the runtime should composite our layers at all: while the screens are shown, while they're
 // hidden but no game is running, so our environment (or the passthrough view) replaces Pimax's space
-// background, and whenever the FPS counter is on.
+// background, and whenever widgets or pinned windows show over the game.
 bool Overlay::wantComposited() const {
-    return m_visible || wantEnvironment() || wantPassthroughLayer() || wantFpsHud() || (m_widgetsOk && m_widgets.wantComposited()) ||
+    return m_visible || wantEnvironment() || wantPassthroughLayer() || (m_widgetsOk && m_widgets.wantComposited()) ||
            (m_windowsOk && m_windows.wantComposited());
 }
 
-// The FPS counter keeps the overlay composited over games, with only this small head-locked layer.
-bool Overlay::wantFpsHud() const { return m_settings.fpsCounter && m_fpsHudOk; }
+// What the System widgets show. Read only while one of them is switched on and the headset is awake (so the
+// numbers and the frame rate history are there the moment the screens hide): the frame rate and Smart
+// Smoothing from pi_server a couple of times a second (the same keys Pimax's own overlay reads), its GPU load
+// once a second, Pimax's settings every half minute. Hardware has a thread of its own. Nothing here asks the
+// runtime for controller data: that stalls tracking (see system/pimaxplay.h).
+void Overlay::updateSystem(double now) {
+    if (!m_widgetsOk) return;
+    const bool awake = !m_idle.screenOff();
+    auto shown = [&](const char* id) { return awake && m_widgets.systemWidgetEnabled(id); };
+    const bool hardware = shown("gpu") || shown("cpu") || shown("memory") || shown("summary");
+    const bool headset = shown("headset");
+    const bool frames = hardware || headset || shown("fps") || shown("frametime") || shown("stability");
+    m_system.setHardwareActive(hardware);
 
-void Overlay::updateFpsHud(double now) {
-    if (now < m_nextFpsSample) return;
+    // Sessions: since the headset woke from idle, and since the game in front came to the front.
+    if (m_sessionStart < 0 && !m_idle.screenOff()) m_sessionStart = now;
+    if (m_otherAppPid != m_sessionGamePid) {
+        m_sessionGamePid = m_otherAppPid;
+        m_gameStart = m_otherAppPid ? now : -1;
+    }
+    m_system.setGame(m_otherAppPid, m_otherAppPid ? m_gameName : std::wstring());
+    m_system.setSession(m_sessionStart >= 0 ? now - m_sessionStart : -1, m_gameStart >= 0 ? now - m_gameStart : -1);
+
+    if (hardware && now >= m_nextGpuLoadRead) {
+        m_nextGpuLoadRead = now + kGpuLoadReadSeconds;
+        const int load = pvr_getIntConfig(m_session, "gpu_utilization", -1);
+        m_system.setRuntimeGpuLoad(load >= 0 && load <= 100 ? static_cast<float>(load) : -1.0f);
+    }
+    if (headset) {
+        // Pimax EVO can change these meanwhile; the Settings sheet refreshes them itself while it's open.
+        if (now >= m_nextHeadsetRefresh && m_sheet != Sheet::Settings) {
+            m_nextHeadsetRefresh = now + kHeadsetRefreshSeconds;
+            m_quality.refresh();
+        }
+        m_system.setHeadset(headsetStats());
+    }
+
+    if (!frames || now < m_nextFpsSample) return;
     m_nextFpsSample = now + kFpsSampleSeconds;
     if (now >= m_nextRefreshRead) {
         // The headset's refresh rate can change with Pimax's settings (72 / 90 / 120 Hz...).
@@ -411,54 +449,51 @@ void Overlay::updateFpsHud(double now) {
         pvrDisplayInfo display{};
         if (pvr_getEyeDisplayInfo(m_session, pvrEye_Left, &display) == pvr_success) m_refreshHz = display.refresh_rate;
     }
-
-    // What pi_server reports for the app in front (Pimax's own overlay showed this as its FPS counter)...
+    // What pi_server reports for the app in front (Pimax's own overlay showed this as its FPS counter), else
+    // how fast our own frame loop runs. (pvrPerfStats has no frames for the overlay's session.)
     float client = pvr_getFloatConfig(m_session, "client_fps", -1.0f);
     if (client <= 0) client = std::max(client, static_cast<float>(pvr_getIntConfig(m_session, "client_fps", -1)));
-    // ...the runtime's frame statistics, and as a last resort how fast our own frame loop runs.
-    pvrPerfStats stats{};
-    bool smoothing = false;
-    if (pvr_getPerfStats(m_session, &stats) == pvr_success && stats.FrameStatsCount > 0) {
-        m_appFrames.add(now, stats.FrameStats[0].AppFrameIndex);
-        smoothing = stats.FrameStats[0].AssIsActive != 0;
-    }
     m_loopFrames.add(now, m_loopFrameCount);
-    const auto app = m_appFrames.rate();
     const auto loop = m_loopFrames.rate();
+    const int smoothing = pvr_getIntConfig(m_session, "asw_active", -1);
+    const int smoothingAvailable = pvr_getIntConfig(m_session, "asw_available", -1);
 
     double fps = -1;
     const char* source = "none";
     if (client > 0) {
         fps = client;
         source = "client_fps";
-    } else if (app && *app > 0) {
-        fps = *app;
-        source = "perf stats";
     } else if (loop && *loop > 0) {
         fps = *loop;
         source = "frame loop";
     }
     if (now >= m_nextFpsLog) {
         m_nextFpsLog = now + 10.0;
-        LOG("fps: %.1f from %s (client_fps %.1f, app %.1f, loop %.1f, refresh %.0f Hz, smart smoothing %d, game %u)", fps,
-            source, client, app.value_or(-1), loop.value_or(-1), m_refreshHz, smoothing ? 1 : 0, m_otherAppPid);
+        LOG("fps: %.1f from %s (client_fps %.1f, loop %.1f, refresh %.0f Hz, smart smoothing %d/%d, game %u)", fps, source, client,
+            loop.value_or(-1), m_refreshHz, smoothing, smoothingAvailable, m_otherAppPid);
     }
+    m_system.addFps(now, static_cast<float>(fps), m_refreshHz, smoothing == 1, smoothingAvailable == 1, m_otherAppPid != 0);
+}
 
-    FpsHud::State st;
-    st.smoothing = smoothing;
-    if (fps > 0) {
-        wchar_t text[32];
-        swprintf(text, 32, L"%d", static_cast<int>(std::lround(fps)));
-        st.fps = text;
-        swprintf(text, 32, L"%.1f ms", 1000.0 / fps);
-        st.frameTime = text;
-        st.tone = fpsTone(fps, m_refreshHz);
-    } else {
-        st.fps = L"–";
-        st.frameTime = L"– ms";
-        st.tone = -1;
-    }
-    m_fpsState = st;
+sys::HeadsetStats Overlay::headsetStats() const {
+    sys::HeadsetStats h;
+    h.model = m_hmdName;
+    h.refreshHz = m_refreshHz;
+    const QualityState q = m_quality.state();
+    h.loaded = q.loaded && q.valid;
+    if (!h.loaded) return h;
+    auto label = [](const std::vector<pimax::Option>& options, int value) -> std::wstring {
+        for (const auto& o : options) {
+            if (o.value == value) return o.label;
+        }
+        return L"Custom";
+    };
+    h.profile = q.profilesAvailable ? q.currentTitle() : L"";
+    h.render = q.renderLevel == -1 ? std::wstring(L"Auto") : std::to_wstring(std::lround(q.renderRate * 100)) + L"%";
+    h.quadViews = q.quadSupported ? label(pimax::quadViewsOptions(), q.quadLevel) : L"Not supported";
+    h.centerRendering = q.centerSupported ? label(pimax::centerRenderingOptions(), q.centerLevel) : L"Not supported";
+    h.smartSmoothingOn = q.smartSmoothing;
+    return h;
 }
 
 // pi_vst.exe only draws the camera view while some client submits a VST layer (the runtime reports it as
@@ -774,9 +809,10 @@ void Overlay::openSheet(Sheet sheet) {
                      : sheet == Sheet::Windows  ? "windows"
                                                 : "closed");
     setQualityView(QualityView::Main);  // a half-typed profile name doesn't survive closing
-    setWidgetsView(WidgetsView::List);
+    setWidgetsView(WidgetsView::Plugins);
     setWindowsView(WindowsView::List);
-    m_deletePreset = m_removePlugin = -1;
+    m_deletePreset = -1;
+    m_removeConfirm = false;
     if (sheet == Sheet::None) return;
     // Switching straight from one sheet to the other swaps the content in place.
     m_sheetShown = sheet;
@@ -857,7 +893,7 @@ void Overlay::onNameKey(uint16_t vk) {
             else createProfileFromName();
             return;
         case VK_ESCAPE:
-            if (m_nameForPreset) setWidgetsView(WidgetsView::List);
+            if (m_nameForPreset) setWidgetsView(WidgetsView::Plugin);
             else setQualityView(QualityView::Main);
             return;
         case VK_CAPITAL: m_captureCaps = !m_captureCaps; return;
@@ -937,10 +973,41 @@ void Overlay::openGameSettings(size_t index) {
 
 bool Overlay::arranging() const { return m_widgetsOk && m_visible && m_sheet == Sheet::Widgets; }
 
+// A game's name as its exe describes itself (FileDescription, e.g. "Le Mans Ultimate"), else the file name.
+static std::wstring gameDisplayName(const std::wstring& path) {
+    std::wstring name = path.substr(path.find_last_of(L"\\/") + 1);
+    if (name.size() > 4 && _wcsicmp(name.c_str() + name.size() - 4, L".exe") == 0) name.resize(name.size() - 4);
+    DWORD handle = 0;
+    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &handle);
+    if (size == 0) return name;
+    std::vector<uint8_t> data(size);
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data())) return name;
+    struct Translation {
+        WORD language, codePage;
+    }* translations = nullptr;
+    UINT bytes = 0;
+    if (!VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&translations), &bytes) ||
+        bytes < sizeof(Translation)) {
+        return name;
+    }
+    wchar_t key[64];
+    swprintf(key, 64, L"\\StringFileInfo\\%04x%04x\\FileDescription", translations[0].language, translations[0].codePage);
+    wchar_t* text = nullptr;
+    UINT chars = 0;
+    if (VerQueryValueW(data.data(), key, reinterpret_cast<void**>(&text), &chars) && text && chars > 1) {
+        std::wstring described(text);
+        while (!described.empty() && iswspace(described.back())) described.pop_back();
+        // Engines often leave a generic description; a name that says nothing is no better than the file's.
+        if (!described.empty() && described.size() <= 40 && _wcsicmp(described.c_str(), L"game") != 0) return described;
+    }
+    return name;
+}
+
 void Overlay::updateGameExe() {
     if (m_otherAppPid == m_gameExePid) return;
     m_gameExePid = m_otherAppPid;
     m_gameExe.clear();
+    m_gameName.clear();
     if (!m_otherAppPid) return;
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, m_otherAppPid);
     if (!process) return;
@@ -951,7 +1018,8 @@ void Overlay::updateGameExe() {
         exe = exe.substr(exe.find_last_of(L"\\/") + 1);
         for (auto& c : exe) c = static_cast<wchar_t>(towlower(c));
         m_gameExe = exe;
-        LOG("game in front: %ls (pid %u)", m_gameExe.c_str(), m_otherAppPid);
+        m_gameName = gameDisplayName(std::wstring(path, size));
+        LOG("game in front: %ls (pid %u, \"%ls\")", m_gameExe.c_str(), m_otherAppPid, m_gameName.c_str());
     }
     CloseHandle(process);
 }
@@ -964,8 +1032,8 @@ void Overlay::pushLayerGroup(LayerGroup& g, const char* name, std::vector<const 
     const size_t room = used < pvrMaxLayerCount ? pvrMaxLayerCount - used : 0;
     size_t asQuads = g.layers.size();
     // While recording or taking a screenshot all of them go into one eye-buffer layer: Pimax's capture
-    // misplaces quad layers (as with the screens in record mode). Otherwise only those past the runtime's
-    // layer limit share it.
+    // misplaces quad layers (the capture rule in overlay.h). Otherwise only those past the runtime's layer
+    // limit share it.
     if (asQuads > room || m_recordMode) {
         if (!g.tried) {
             g.tried = true;
@@ -1017,7 +1085,8 @@ void Overlay::setWidgetsView(WidgetsView view) {
     }
     m_widgetsView = view;
     m_widgetsScroll = 0;
-    m_deletePreset = m_removePlugin = -1;
+    m_deletePreset = -1;
+    m_removeConfirm = false;
     if (view == WidgetsView::NewPreset) {
         m_nameForPreset = true;
         m_newName.clear();
@@ -1033,36 +1102,56 @@ void Overlay::setWidgetsView(WidgetsView view) {
     }
 }
 
+void Overlay::openPluginPage(const std::string& id, WidgetsTab tab) {
+    m_pluginPage = id;
+    m_widgetsTab = tab;
+    m_widgetsMessage.clear();
+    if (m_widgetsView == WidgetsView::Plugin) m_widgetsScroll = 0;
+    setWidgetsView(WidgetsView::Plugin);
+    LOG("sheet: plugin %s", id.c_str());
+}
+
 void Overlay::createPresetFromName() {
-    const std::wstring error = m_widgets.createPreset(m_newName);
+    const std::wstring error = m_widgets.createPreset(m_pluginPage, m_newName);
     if (!error.empty()) {
         m_newNameNote = error;
         m_newNameError = true;
         return;
     }
-    setWidgetsView(WidgetsView::List);
+    setWidgetsView(WidgetsView::Plugin);
 }
 
 void Overlay::activateWidgets(const WidgetsHit& hit) {
-    const auto rows = m_widgets.visibleEntries();
+    const auto plugins = m_widgets.pluginRows();
+    const auto rows = m_widgets.entriesOf(m_pluginPage);
     const auto pickRow = [&](int i) -> int { return i >= 0 && i < static_cast<int>(rows.size()) ? static_cast<int>(rows[i]) : -1; };
-    const auto& preset = m_widgets.preset();
-    const auto& names = m_widgets.presetNames();
+    const auto& preset = m_widgets.preset(m_pluginPage);
+    const auto names = m_widgets.presetNames(m_pluginPage);
     const bool pageValid = m_widgetPage < m_widgets.count();
     switch (hit.control) {
-        case WidgetsControl::TabWidgets:
-        case WidgetsControl::TabPresets:
-        case WidgetsControl::TabPlugins:
-            m_widgetsTab = hit.control == WidgetsControl::TabWidgets   ? WidgetsTab::Widgets
-                           : hit.control == WidgetsControl::TabPresets ? WidgetsTab::Presets
-                                                                       : WidgetsTab::Plugins;
-            setWidgetsView(WidgetsView::List);
+        case WidgetsControl::Close: openSheet(Sheet::None); break;
+        case WidgetsControl::Back:
+            setWidgetsView(m_widgetsView == WidgetsView::Widget || m_widgetsView == WidgetsView::NewPreset ? WidgetsView::Plugin
+                                                                                                         : WidgetsView::Plugins);
+            break;
+        case WidgetsControl::PluginOpen:
+            if (hit.index >= 0 && hit.index < static_cast<int>(plugins.size())) openPluginPage(plugins[hit.index].id, WidgetsTab::Widgets);
+            break;
+        case WidgetsControl::PluginToggle:
+            if (hit.index >= 0 && hit.index < static_cast<int>(plugins.size())) {
+                m_widgets.setPluginEnabled(plugins[hit.index].id, !plugins[hit.index].enabled);
+            }
+            break;
+        case WidgetsControl::PluginSwitch:
+            m_widgets.setPluginEnabled(m_pluginPage, !m_widgets.pluginEnabled(m_pluginPage));
+            break;
+        case WidgetsControl::Tab:
+            m_widgetsTab = static_cast<WidgetsTab>(std::clamp(hit.index, 0, static_cast<int>(WidgetsTab::About)));
             m_widgetsScroll = 0;
-            m_deletePreset = m_removePlugin = -1;
+            m_deletePreset = -1;
+            m_removeConfirm = false;
             m_widgetsMessage.clear();
             break;
-        case WidgetsControl::Close: openSheet(Sheet::None); break;
-        case WidgetsControl::Back: setWidgetsView(WidgetsView::List); break;
         case WidgetsControl::WidgetToggle:
             if (const int e = pickRow(hit.index); e >= 0) m_widgets.setEnabled(e, !m_widgets.placement(e).enabled);
             break;
@@ -1087,50 +1176,55 @@ void Overlay::activateWidgets(const WidgetsHit& hit) {
         case WidgetsControl::ResetPlace:
             if (pageValid) m_widgets.resetPlacement(m_widgetPage);
             break;
-        case WidgetsControl::Style: m_widgets.setStyle(static_cast<widgets::Style>(std::clamp(hit.index, 0, widgets::kStyleCount - 1))); break;
-        case WidgetsControl::GazeDim: m_widgets.setGazeDim(!preset.gazeDim); break;
+        case WidgetsControl::Style:
+            m_widgets.setStyle(m_pluginPage, static_cast<widgets::Style>(std::clamp(hit.index, 0, widgets::kStyleCount - 1)));
+            break;
+        case WidgetsControl::Background: m_widgets.setTransparent(m_pluginPage, hit.index == 1); break;
+        case WidgetsControl::GazeDim: m_widgets.setGazeDim(m_pluginPage, !preset.gazeDim); break;
         case WidgetsControl::GameLink:
             if (!m_gameExe.empty()) {
-                m_widgets.linkGame(m_gameExe, preset.game != m_gameExe);
+                m_widgets.linkGame(m_pluginPage, m_gameExe, preset.game != m_gameExe);
             } else if (!preset.game.empty()) {
-                m_widgets.linkGame(preset.game, false);
+                m_widgets.linkGame(m_pluginPage, preset.game, false);
             }
             break;
         case WidgetsControl::PresetItem:
-            if (hit.index >= 0 && hit.index < static_cast<int>(names.size())) m_widgets.activatePreset(names[hit.index]);
+            if (hit.index >= 0 && hit.index < static_cast<int>(names.size())) m_widgets.activatePreset(m_pluginPage, names[hit.index]);
             m_deletePreset = -1;
             break;
         case WidgetsControl::PresetDelete: m_deletePreset = hit.index; break;
         case WidgetsControl::PresetNew: setWidgetsView(WidgetsView::NewPreset); break;
+        case WidgetsControl::Setting:
+            m_widgets.setSetting(m_pluginPage, static_cast<size_t>(hit.index / 16), hit.index % 16);
+            break;
+        case WidgetsControl::Remove: m_removeConfirm = true; break;
         case WidgetsControl::Confirm:
             if (m_widgetsTab == WidgetsTab::Presets && m_deletePreset >= 0 && m_deletePreset < static_cast<int>(names.size())) {
-                const std::wstring name = names[m_deletePreset];
-                m_widgets.deletePreset(name);
-            } else if (m_widgetsTab == WidgetsTab::Plugins && m_removePlugin >= 0) {
-                const auto plugins = m_widgets.pluginRows();
-                if (m_removePlugin < static_cast<int>(plugins.size()) && !plugins[m_removePlugin].builtin) {
-                    bool ok = false;
-                    m_widgetsMessage = m_widgets.removePlugin(plugins[m_removePlugin].id, ok);
-                    m_widgetsMessageError = !ok;
+                m_widgets.deletePreset(m_pluginPage, names[m_deletePreset]);
+            } else if (m_widgetsTab == WidgetsTab::About && m_removeConfirm && !widgets::isBuiltinPlugin(m_pluginPage)) {
+                bool ok = false;
+                const std::wstring message = m_widgets.removePlugin(m_pluginPage, ok);
+                if (ok) {
+                    setWidgetsView(WidgetsView::Plugins);
+                    m_pluginPage.clear();
                 }
+                m_widgetsMessage = message;
+                m_widgetsMessageError = !ok;
             }
-            m_deletePreset = m_removePlugin = -1;
+            m_deletePreset = -1;
+            m_removeConfirm = false;
             break;
-        case WidgetsControl::Cancel: m_deletePreset = m_removePlugin = -1; break;
+        case WidgetsControl::Cancel:
+            m_deletePreset = -1;
+            m_removeConfirm = false;
+            break;
         case WidgetsControl::NameCreate: createPresetFromName(); break;
-        case WidgetsControl::NameCancel: setWidgetsView(WidgetsView::List); break;
-        case WidgetsControl::PluginToggle: {
-            const auto plugins = m_widgets.pluginRows();
-            if (hit.index >= 0 && hit.index < static_cast<int>(plugins.size())) {
-                m_widgets.setPluginEnabled(plugins[hit.index].id, !plugins[hit.index].enabled);
-            }
-            break;
-        }
-        case WidgetsControl::PluginRemove: m_removePlugin = hit.index; break;
+        case WidgetsControl::NameCancel: setWidgetsView(WidgetsView::Plugin); break;
         case WidgetsControl::Import: setWidgetsView(WidgetsView::Import); break;
         case WidgetsControl::Rescan: {
             m_widgets.rescanPlugins();
-            const size_t n = m_widgets.pluginRows().size() - 1;
+            m_importPaths = widgets::PluginHost::importCandidates();
+            const size_t n = m_widgets.pluginRows().size() - 2;
             m_widgetsMessage = n == 0 ? L"No plugins installed." : n == 1 ? L"1 plugin installed." : std::to_wstring(n) + L" plugins installed.";
             m_widgetsMessageError = false;
             break;
@@ -1138,14 +1232,10 @@ void Overlay::activateWidgets(const WidgetsHit& hit) {
         case WidgetsControl::ImportItem:
             if (hit.index >= 0 && hit.index < static_cast<int>(m_importPaths.size())) {
                 bool ok = false;
-                m_widgetsMessage = m_widgets.installPlugin(m_importPaths[hit.index], ok);
+                const std::wstring message = m_widgets.installPlugin(m_importPaths[hit.index], ok);
+                if (ok) setWidgetsView(WidgetsView::Plugins);
+                m_widgetsMessage = message;
                 m_widgetsMessageError = !ok;
-                if (ok) {
-                    m_widgetsTab = WidgetsTab::Plugins;
-                    const std::wstring message = m_widgetsMessage;
-                    setWidgetsView(WidgetsView::List);
-                    m_widgetsMessage = message;
-                }
             }
             break;
         case WidgetsControl::None: break;
@@ -1161,15 +1251,79 @@ WidgetsPanel::State Overlay::widgetsState() const {
     s.messageError = m_widgetsMessageError;
     if (!m_widgetsOk) return s;
 
-    for (const size_t i : m_widgets.visibleEntries()) {
-        const auto& p = m_widgets.placement(i);
-        WidgetsPanel::Row row;
-        row.name = m_widgets.info(i).name;
-        row.on = p.enabled;
-        if (m_widgets.entry(i).pluginId != widgets::kBuiltinPluginId) row.detail = m_widgets.pluginName(i) + L" · ";
-        row.detail += p.anchor == widgets::Anchor::Head ? L"With your head" : L"In the cockpit";
-        if (p.locked) row.detail += L" · locked";
-        s.widgets.push_back(row);
+    const auto rows = m_widgets.pluginRows();
+    const widgets::PluginRow* page = nullptr;
+    for (const auto& r : rows) {
+        WidgetsPanel::PluginCard c;
+        c.name = r.name;
+        c.description = r.description;
+        c.detail = r.builtin ? r.author : (r.version.empty() ? L"" : L"v" + r.version + L" · ") + (r.author.empty() ? L"Installed" : r.author);
+        c.detail += L" · " + std::to_wstring(r.widgetsOn) + L" of " + std::to_wstring(r.widgets) + L" widgets on";
+        c.status = r.builtin ? L"" : r.status;
+        c.on = r.enabled;
+        c.failed = r.failed;
+        c.running = r.running;
+        s.plugins.push_back(c);
+        if (r.id == m_pluginPage) page = &r;
+    }
+    if (page) {
+        const std::string& id = page->id;
+        s.pluginName = page->name;
+        s.pluginOn = page->enabled;
+        s.tabs = {WidgetsTab::Widgets, WidgetsTab::Look, WidgetsTab::Presets};
+        if (page->hasSettings) s.tabs.push_back(WidgetsTab::Settings);
+        s.tabs.push_back(WidgetsTab::About);
+        if (std::find(s.tabs.begin(), s.tabs.end(), s.tab) == s.tabs.end()) s.tab = WidgetsTab::Widgets;
+
+        for (const size_t i : m_widgets.entriesOf(id)) {
+            const auto& p = m_widgets.placement(i);
+            WidgetsPanel::WidgetCard card;
+            card.name = m_widgets.info(i).name;
+            card.on = p.enabled;
+            card.detail = p.anchor == widgets::Anchor::Head ? L"With your head" : L"In place";
+            if (p.locked) card.detail += L" · locked";
+            if (s.tab == WidgetsTab::Widgets && s.view == WidgetsView::Plugin) card.thumb = m_widgets.widgetThumbnail(i);
+            s.widgets.push_back(card);
+        }
+
+        const auto& preset = m_widgets.preset(id);
+        s.style = static_cast<int>(preset.style);
+        s.transparent = preset.transparent;
+        s.gazeDim = preset.gazeDim;
+        s.drawsItself = !page->builtin;
+        for (int k = 0; k < widgets::kStyleCount; ++k) {
+            const auto style = static_cast<widgets::Style>(k);
+            WidgetsPanel::ThemeCard t;
+            t.name = widgets::styleName(style);
+            t.description = widgets::styleDescription(style);
+            if (page->builtin && s.tab == WidgetsTab::Look) t.thumb = m_widgets.themeThumbnail(id, style, preset.transparent);
+            s.themes.push_back(t);
+        }
+
+        s.gameName = m_gameExe;
+        s.linkedGame = preset.game;
+        s.gameLinked = m_gameExe.empty() ? !preset.game.empty() : preset.game == m_gameExe;
+        s.presets = m_widgets.presetNames(id);
+        for (size_t i = 0; i < s.presets.size(); ++i) {
+            if (s.presets[i] == preset.name) s.activePreset = static_cast<int>(i);
+        }
+        s.deletePreset = m_deletePreset;
+
+        const auto& defs = m_widgets.settingsOf(id);
+        for (size_t k = 0; k < defs.size(); ++k) s.settings.push_back({defs[k].label, defs[k].choices, m_widgets.setting(id, k)});
+
+        s.aboutText = page->description.empty() ? L"No description." : page->description;
+        if (page->builtin) {
+            s.about.push_back({L"Comes with", L"PVRBetterOverlay"});
+        } else {
+            if (!page->version.empty()) s.about.push_back({L"Version", page->version});
+            if (!page->author.empty()) s.about.push_back({L"Author", page->author});
+            s.about.push_back({L"Status", page->status});
+            s.about.push_back({L"Folder", page->folder});
+        }
+        s.about.push_back({L"Widgets", std::to_wstring(page->widgets) + L" (" + std::to_wstring(page->widgetsOn) + L" on)"});
+        s.removable = !page->builtin;
+        s.removeConfirm = m_removeConfirm;
     }
     if (m_widgetsView == WidgetsView::Widget && m_widgetPage < m_widgets.count()) {
         const auto& info = m_widgets.info(m_widgetPage);
@@ -1191,35 +1345,10 @@ WidgetsPanel::State Overlay::widgetsState() const {
             s.options.push_back(opt);
         }
     }
-
-    const auto& preset = m_widgets.preset();
-    s.style = static_cast<int>(preset.style);
-    s.gazeDim = preset.gazeDim;
-    s.gameName = m_gameExe;
-    s.linkedGame = preset.game;
-    s.gameLinked = m_gameExe.empty() ? !preset.game.empty() : preset.game == m_gameExe;
-    s.presets = m_widgets.presetNames();
-    for (size_t i = 0; i < s.presets.size(); ++i) {
-        if (s.presets[i] == preset.name) s.activePreset = static_cast<int>(i);
-    }
-    s.deletePreset = m_deletePreset;
     s.newName = m_newName;
     s.caret = GetTickCount64() % 1000 < 600;
     s.newNameNote = m_newNameNote;
     s.newNameError = m_newNameError;
-
-    for (const auto& r : m_widgets.pluginRows()) {
-        WidgetsPanel::PluginItem item;
-        item.name = r.name;
-        item.detail = r.detail.empty() ? r.description : r.detail + (r.description.empty() ? L"" : L" · " + r.description);
-        item.status = r.status;
-        item.on = r.enabled;
-        item.removable = !r.builtin;
-        item.failed = r.failed;
-        item.running = r.running;
-        s.plugins.push_back(item);
-    }
-    s.removePlugin = m_removePlugin;
     for (const auto& path : m_importPaths) s.imports.push_back(path.substr(path.find_last_of(L"\\/") + 1));
 
     // Hover last: hit testing needs the lists. The hand driving the cursor wins.
@@ -1456,15 +1585,49 @@ void Overlay::returnFocusToGame() {
 
 void Overlay::toggleRecording() {
     const auto state = m_recorder.state();
-    if (state == Recorder::State::Idle) {
+    if (m_pendingRecord) {
+        m_pendingRecord.reset();  // pressed again before it started
+    } else if (state == Recorder::State::Idle) {
         RecorderOptions options;
         options.fps = m_settings.recordFps;
         options.bitrateMbps = m_settings.recordBitrateMbps;
         options.systemAudio = m_settings.recordSystemAudio;
         options.microphone = m_settings.recordMic;
-        m_recorder.start(options);
+        requestRecording(options);
     } else if (state == Recorder::State::Recording || state == Recorder::State::Starting) {
         m_recorder.stop();
+    }
+}
+
+void Overlay::requestScreenshot() {
+    if (m_pendingShot || m_screenshot.busy()) return;
+    m_pendingShot = true;
+    m_pendingSince = -1;
+}
+
+void Overlay::requestRecording(const RecorderOptions& options) {
+    if (m_pendingRecord || m_recorder.state() != Recorder::State::Idle) return;
+    m_pendingRecord = options;
+    m_pendingSince = -1;
+}
+
+// See the capture rule in overlay.h: the toolkit captures right away, so it starts only after a few frames
+// went out in record mode. Without an eye buffer (or if it never comes) it starts anyway after a moment:
+// the capture then shows Pimax's misplaced quads, but it isn't lost.
+void Overlay::startPendingCapture(double now) {
+    if (!m_pendingShot && !m_pendingRecord) return;
+    if (m_pendingSince < 0) m_pendingSince = now;
+    constexpr int kSettleFrames = 4;
+    const bool ready = m_recordModeFrames > kSettleFrames || (m_contentLayerTried && !m_contentLayerOk) || now - m_pendingSince > 2.0;
+    if (!ready) return;
+    if (m_recordModeFrames <= kSettleFrames) LOG("capture: starting without the eye buffer settled (%d frames)", m_recordModeFrames);
+    if (m_pendingShot) {
+        m_pendingShot = false;
+        m_screenshot.capture();
+    }
+    if (m_pendingRecord) {
+        m_recorder.start(*m_pendingRecord);
+        m_pendingRecord.reset();
     }
 }
 
@@ -1553,7 +1716,7 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
                     case PanelElement::Keyboard: setKeyboardOpen(!m_keyboardOpen); break;
                     case PanelElement::Screenshot:
                         m_devQuietShot = false;
-                        m_screenshot.capture();
+                        requestScreenshot();
                         break;
                     case PanelElement::Record: toggleRecording(); break;
                     case PanelElement::Calibrate:
@@ -1907,19 +2070,6 @@ void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, doub
             m_settings.environment = !m_settings.environment;
             m_settingsDirtyAt = now;
             break;
-        case SettingsControl::FpsCounter:
-            m_settings.fpsCounter = !m_settings.fpsCounter;
-            LOG("fps counter %s", m_settings.fpsCounter ? "on" : "off");
-            m_settingsDirtyAt = now;
-            break;
-        case SettingsControl::FpsCorner:
-            if (hit.index >= 0 && hit.index < kFpsCornerCount) m_settings.fpsCorner = hit.index;
-            m_settingsDirtyAt = now;
-            break;
-        case SettingsControl::FpsSize:
-            if (hit.index >= 0 && hit.index < kFpsSizeCount) m_settings.fpsSize = hit.index;
-            m_settingsDirtyAt = now;
-            break;
         case SettingsControl::Recenter: recenter(head); break;
         case SettingsControl::RoomSetup:
             openSheet(Sheet::None);
@@ -1972,7 +2122,7 @@ Panel::State Overlay::panelState() const {
     s.keyboardOpen = m_keyboardOpen;
     s.updateBadge = updateBadge();
 
-    switch (m_recorder.state()) {
+    switch (m_pendingRecord ? Recorder::State::Starting : m_recorder.state()) {
         case Recorder::State::Starting: s.record = RecordUiState::Starting; break;
         case Recorder::State::Recording:
             s.record = RecordUiState::Recording;
@@ -1988,7 +2138,7 @@ Panel::State Overlay::panelState() const {
     }
     if (m_devQuietShot) {
         // A screenshot taken by dev command: draw the toolbar as if nothing were happening.
-    } else if (m_screenshot.busy()) {
+    } else if (m_pendingShot || m_screenshot.busy()) {
         s.shot = ShotUiState::Busy;
     } else {
         bool failed = false;
@@ -2001,6 +2151,8 @@ Panel::State Overlay::panelState() const {
     wchar_t clock[8];
     swprintf(clock, 8, L"%02d:%02d", t.wHour, t.wMinute);
     s.clock = clock;
+    const sys::ControllerBatteries b = m_batteries.latest();
+    for (int h = 0; h < 2; ++h) s.battery[h] = b.found && b.hands[h].connected ? b.hands[h].percent : -1;
     return s;
 }
 
@@ -2038,9 +2190,6 @@ SettingsPanel::State Overlay::settingsState() const {
     s.distanceText = text;
     s.curved = m_settings.layout.curved;
     s.environment = m_settings.environment;
-    s.fpsCounter = m_settings.fpsCounter;
-    s.fpsCorner = {{L"Top left", L"Top right", L"Bottom left", L"Bottom right"}, m_settings.fpsCorner, true};
-    s.fpsSize = {{L"Small", L"Medium", L"Large"}, m_settings.fpsSize, true};
 
     // Pimax settings
     const QualityState q = m_quality.state();
@@ -2284,11 +2433,13 @@ void Overlay::updateIdle(double now, bool mounted) {
         case IdleMonitor::Action::ScreenOff: {
             const pvrResult r = pvr_setIntConfig(m_session, "display_blank", 0);
             LOG("idle: no headset motion for %.0f s, screen off (display_blank=0 -> %d)", m_idle.timeout(), r);
+            m_sessionStart = -1;  // taken off: the next session starts when it wakes
             break;
         }
         case IdleMonitor::Action::ScreenOn: {
             const pvrResult r = pvr_setIntConfig(m_session, "display_blank", 1);
             LOG("idle: %s, screen on (display_blank=1 -> %d)", m_idle.lastWakeReason(), r);
+            m_sessionStart = now;
             break;
         }
         case IdleMonitor::Action::None: break;
@@ -2343,15 +2494,15 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
     const std::string arg = space == std::string::npos ? "" : line.substr(space + 1);
     const bool on = arg == "on" || arg == "1";
     if (cmd == "record-test") {
-        if (m_recorder.state() != Recorder::State::Idle) return;
+        if (m_recorder.state() != Recorder::State::Idle || m_pendingRecord) return;
         RecorderOptions silent;
         silent.systemAudio = false;
         silent.microphone = false;
-        m_recorder.start(silent);
-        m_testRecordStopAt = now + 5.0;
+        requestRecording(silent);
+        m_testRecordStopAt = now + 5.5;
     } else if (cmd == "screenshot") {
         m_devQuietShot = true;  // keep "Capturing..." off the toolbar in the picture
-        m_screenshot.capture();
+        requestScreenshot();
     } else if (cmd == "controllers") {
         m_devHideControllers = !on;
     } else if (cmd == "sheet") {
@@ -2380,15 +2531,24 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
         // window-pin <row> on|off
         const int row = std::atoi(arg.c_str());
         if (row >= 0 && static_cast<size_t>(row) < m_windows.count()) m_windows.setPinned(row, arg.find(" on") != std::string::npos);
-    } else if (cmd == "widgets-tab") {
-        activateWidgets({arg == "presets"   ? WidgetsControl::TabPresets
-                         : arg == "plugins" ? WidgetsControl::TabPlugins
-                                            : WidgetsControl::TabWidgets});
+    } else if (cmd == "plugin") {
+        // plugin <id | racing | system> [widgets|look|presets|settings|about]: that plugin's page
+        std::string id = arg.substr(0, arg.find(' '));
+        const std::string tab = arg.find(' ') == std::string::npos ? "" : arg.substr(arg.find(' ') + 1);
+        if (id == "racing") id = widgets::kBuiltinPluginId;
+        if (id == "system") id = widgets::kSystemPluginId;
+        openPluginPage(id, tab == "look"       ? WidgetsTab::Look
+                           : tab == "presets"  ? WidgetsTab::Presets
+                           : tab == "settings" ? WidgetsTab::Settings
+                           : tab == "about"    ? WidgetsTab::About
+                                               : WidgetsTab::Widgets);
+    } else if (cmd == "plugins") {
+        setWidgetsView(WidgetsView::Plugins);
     } else if (cmd == "widget-page") {
         const int row = std::atoi(arg.c_str());
         activateWidgets({WidgetsControl::WidgetOpen, row});
     } else if (cmd == "preset") {
-        m_widgets.activatePreset(std::wstring(arg.begin(), arg.end()));
+        m_widgets.activatePreset(m_pluginPage, std::wstring(arg.begin(), arg.end()));
     } else if (cmd == "preset-new") {
         setWidgetsView(WidgetsView::NewPreset);
     } else if (cmd == "widget") {
@@ -2397,13 +2557,17 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
         const std::string state = arg.find(' ') == std::string::npos ? "" : arg.substr(arg.find(' ') + 1);
         int e = m_widgets.find(id);
         if (e < 0) e = m_widgets.find(std::string(widgets::kBuiltinPluginId) + "/" + id);
+        if (e < 0) e = m_widgets.find(std::string(widgets::kSystemPluginId) + "/" + id);
         if (e >= 0) m_widgets.setEnabled(static_cast<size_t>(e), state == "on" || state == "1");
         else LOG("dev command: no widget %s", id.c_str());
     } else if (cmd == "widget-style") {
-        m_widgets.setStyle(arg == "float"        ? widgets::Style::Float
-                           : arg == "broadcast"  ? widgets::Style::Broadcast
-                           : arg == "instrument" ? widgets::Style::Instrument
-                                                 : widgets::Style::Minimal);
+        // widget-style <standard|detailed|large|minimal> [transparent]: the open plugin's theme
+        const std::string name = arg.substr(0, arg.find(' '));
+        m_widgets.setStyle(m_pluginPage, name == "detailed" ? widgets::Style::Detailed
+                                         : name == "large"  ? widgets::Style::Large
+                                         : name == "minimal" ? widgets::Style::Minimal
+                                                            : widgets::Style::Standard);
+        m_widgets.setTransparent(m_pluginPage, arg.find("transparent") != std::string::npos);
     } else if (cmd == "tab") {
         setSettingsTab(arg == "headset"   ? SettingsTab::Headset
                        : arg == "quality" ? SettingsTab::Quality
@@ -2493,7 +2657,6 @@ int Overlay::run() {
     pvrLayerEyeFov pointerLayer{};
     pvrLayerEyeFov envLayer{};
     bool envShown = false;
-    pvrLayerQuad fpsQuad{};
 
     LOG("entering frame loop");
     for (;;) {
@@ -2599,15 +2762,19 @@ int Overlay::run() {
             m_recorder.stop();
         }
 
-        // While recording or taking a screenshot, draw screens and panels into our own eye buffer: Pimax's
-        // undistorted mirror (which both capture from) misplaces rotated quad layers.
-        const bool captureActive = m_recorder.state() != Recorder::State::Idle || m_screenshot.busy();
+        // While recording or taking a screenshot (or about to), draw everything into our own eye buffers:
+        // Pimax's undistorted mirror (which both capture from) misplaces quad layers. See the capture rule in
+        // overlay.h.
+        const bool captureActive =
+            m_recorder.state() != Recorder::State::Idle || m_screenshot.busy() || m_pendingShot || m_pendingRecord.has_value();
         const bool recordMode = captureActive && ensureContentLayer();
         if (recordMode != m_recordMode) {
             LOG("record mode %s", recordMode ? "on (screens drawn in eye buffer)" : "off (quad layers)");
             m_recordMode = recordMode;
             for (auto& s : m_screens) s.mipDirty = true;
         }
+        m_recordModeFrames = recordMode ? m_recordModeFrames + 1 : 0;
+        startPendingCapture(now);
 
         // Sheet open/close animation runs even while hidden, so it's settled when the screens come back.
         const float animStep = dt / 0.22f;  // ~0.2 s
@@ -2633,9 +2800,13 @@ int Overlay::run() {
             wf.headValid = (tracking.HeadPose.StatusFlags & pvrStatus_OrientationTracked) != 0;
             wf.overlayVisible = m_visible && m_anchorValid;
             wf.arranging = arrangingNow;
+            if (m_widgetsView != WidgetsView::Plugins && m_widgetsView != WidgetsView::Import) wf.arrangePlugin = m_pluginPage;
             wf.gameExe = m_gameExe;
             wf.anchor = m_anchor;
             wf.anchorValid = m_anchorValid;
+            updateSystem(now);
+            m_system.update();  // takes in the hardware thread's latest and marks a change for the widgets
+            wf.system = &m_system.snapshot();
             m_widgets.update(wf);
         }
 
@@ -2749,10 +2920,10 @@ int Overlay::run() {
             m_windowGroup.layers.clear();
             if (m_windowsOk) m_windows.layers(m_windowGroup.layers);
             if (!recordMode) {
-                // + toolbar, sheet, notice, keyboard, lasers, FPS. Windows and widgets don't show together
+                // + toolbar, sheet, notice, keyboard, lasers. Windows and widgets don't show together
                 // (widgets being arranged push the windows aside).
-                pushLayerGroup(m_windowGroup, "windows", layerPtrs, 6, tracking.HeadPose.ThePose, now);
-                pushWidgetLayers(layerPtrs, 6, tracking.HeadPose.ThePose, now);
+                pushLayerGroup(m_windowGroup, "windows", layerPtrs, 5, tracking.HeadPose.ThePose, now);
+                pushWidgetLayers(layerPtrs, 5, tracking.HeadPose.ThePose, now);
                 if (toolbarReady) pushQuad(panelQuad, m_panel.chain(), Panel::kWidth, Panel::kHeight, toolbar);
                 if (sheetReady) pushQuad(gamesQuad, sheetChain, GamesPanel::kWidth, GamesPanel::kHeight, sheet);
                 if (noticeReady) pushQuad(noticeQuad, m_notice.chain(), NoticePanel::kWidth, NoticePanel::kHeight, notice);
@@ -2796,32 +2967,15 @@ int Overlay::run() {
             }
         }
 
-        // Over a game (screens hidden): pinned windows and the widgets, under the FPS counter.
+        // Screens hidden (in a game or not): pinned windows and the widgets.
         if (!(m_visible && m_anchorValid)) {
             m_windowGroup.layers.clear();
             if (m_windowsOk) m_windows.layers(m_windowGroup.layers);
-            pushLayerGroup(m_windowGroup, "windows", layerPtrs, 2, tracking.HeadPose.ThePose, now);  // + widgets, FPS
-            pushWidgetLayers(layerPtrs, 1, tracking.HeadPose.ThePose, now);
+            pushLayerGroup(m_windowGroup, "windows", layerPtrs, 1, tracking.HeadPose.ThePose, now);  // + widgets
+            pushWidgetLayers(layerPtrs, 0, tracking.HeadPose.ThePose, now);
         }
-
-        // FPS counter on top of everything, ours and the game's. Head-locked: the pose is relative to the head.
-        if (wantFpsHud()) {
-            updateFpsHud(now);
-            const auto corner = static_cast<FpsCorner>(m_settings.fpsCorner);
-            m_fpsState.alignRight = corner == FpsCorner::TopRight || corner == FpsCorner::BottomRight;
-            if (m_fpsHud.update(m_fpsState)) {
-                const auto place = fpsHudPlacement(corner, m_settings.fpsSize,
-                                                   static_cast<float>(FpsHud::kHeight) / FpsHud::kWidth);
-                fpsQuad = {};
-                fpsQuad.Header.Type = pvrLayerType_Quad;
-                fpsQuad.Header.Flags = pvrLayerFlag_HeadLocked;
-                fpsQuad.ColorTexture = m_fpsHud.chain();
-                fpsQuad.Viewport = {0, 0, FpsHud::kWidth, FpsHud::kHeight};
-                fpsQuad.QuadPoseCenter = toPvr(place.pose);
-                fpsQuad.QuadSize = {place.widthM, place.heightM};
-                layerPtrs.push_back(&fpsQuad.Header);
-            }
-        }
+        // Controller batteries are read only while the toolbar (and its clock) can be seen.
+        m_batteries.setActive(m_visible && m_panelOk);
 
         // The runtime rejects an empty layer list, so submit a single disabled layer while hidden.
         static const pvrLayerHeader kDisabledLayer{pvrLayerType_Disabled, 0};

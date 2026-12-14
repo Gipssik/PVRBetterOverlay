@@ -3,46 +3,61 @@
 Widgets are small panels that float in VR over your games: a delta bar, the relative, fuel, a radar...
 They come from **plugins**:
 
-- **Sim racing** is built in: nine widgets for Le Mans Ultimate (see below), drawn by the overlay itself.
+- **Sim racing** is built in: ten widgets for Le Mans Ultimate (see below), drawn by the overlay itself.
+- **System** is built in too: frame rate, the headset, the PC's hardware, a clock (see below).
 - **External plugins** are programs you install. The overlay starts them, and they draw their widgets
   into shared memory. Any language works: anything that can open a named file mapping and write pixels.
 
-Widgets show while the overlay is hidden, that is while you're in a game. Racing widgets show only while
-you're on track. While the **Widgets** sheet is open, every enabled widget shows, with demo data if no
-game is running, so you can arrange them.
+Widgets show while the overlay is hidden: in a game, or with just the environment around you. Racing
+widgets show only while you're on track. While a plugin's page is open in the **Plugins** sheet, its
+enabled widgets show (racing ones with demo data if no game is running), so you can arrange them.
 
 ## Using widgets
 
-Open **Widgets** on the toolbar. The screens step aside and the widgets appear.
+Open **Plugins** on the toolbar: a card per plugin, with a switch to turn it on or off. Tap a card to open
+the plugin's page. The screens step aside and that plugin's widgets appear, so you can arrange them.
 
 - **Move one**: point at it and hold the trigger. While you hold it, push the stick up or down to change
   its size, and left or right to move it nearer or farther. It keeps facing you.
 - **Resize one**: point at one of its corners (the bracket lights up) and drag it with the trigger; the
   widget grows or shrinks around its center and shows its width in cm. A resized widget shows
   **Reset size** at its top while you arrange: point at it and pull the trigger for the default size.
-- **Widgets tab**: switch widgets on or off. Tap a widget's name to set it up:
-  - *Stays*: **in the cockpit** (the default) or **with your head**. A cockpit widget stays where you put it
-    relative to the center: where you looked when you last held **Home** (or put the headset on). Hold Home
-    in the game to recenter, and the widgets come back in front with it. A head widget follows your view,
-    like the FPS counter.
+
+A plugin's page has these tabs:
+
+- **Widgets**: a preview of each widget, with a switch. Tap a preview to set the widget up:
+  - *Stays*: **in place** (the default) or **with your head**. An in-place widget stays where you put it
+    (in a cockpit, by your desk...) relative to the center: where you looked when you last held **Home** (or
+    put the headset on). Hold Home to recenter, and the widgets come back in front with it. A head widget follows your view
+    (an FPS counter in a corner, for example).
   - *Opacity*: 100 / 85 / 70 / 50%.
   - *Locked*: it can't be grabbed while you arrange the others.
   - The widget's own options (rows in the relative, units in the tyres, ...).
   - *Reset position* puts it back at its default spot in front of the center (its size stays).
-- **Presets tab**: a preset is a full arrangement: which widgets are on, where they are, how they look.
-  Changes save automatically.
-  - *Theme*: **Minimal** (a dark see-through panel, small corners, light type), **Broadcast** (square dark
-    panels with an accent strip, condensed type, like TV race graphics), **Instrument** (black framed panels,
-    condensed digits, amber accent, like a dash display) or **Float** (no panel, text with a soft dark halo).
-    The radar never gets a panel: a soft shade in the first three themes, nothing at all in Float.
+- **Look** (plugins whose widgets the overlay draws: Sim racing and System):
+  - *Theme*: how much the widgets show and how big they are.
+    - **Standard**: the usual numbers and details.
+    - **Detailed**: everything there is (the frame time graph's average and worst, power against its limit,
+      fuel used on the last lap, pit stops in the standings, each tyre's three temperatures...), in
+      smaller type.
+    - **Large**: only the key numbers, in big type with room around them.
+    - **Minimal**: just the numbers, no headings, as small as it gets.
+
+    A widget can be larger or smaller in another theme; it stays where it is.
+  - *Background*: **Panel** (a dark panel behind each widget) or **Transparent** (no panel; text and shapes
+    get a soft dark halo). The radar never gets a panel: a soft shade, or nothing at all when transparent.
   - *Gaze dimming*: widgets you aren't looking at fade to 40%.
+- **Presets**: a preset is a full arrangement of this plugin's widgets: which are on, where they are, how
+  they look, the plugin's settings. Each plugin has its own presets. Changes save automatically.
   - *For a game*: link the preset to the game in front. Next time that game comes to the front, the
-    overlay switches to this preset.
+    overlay switches the plugin to this preset.
   - **New** copies the current preset under a name you type on the virtual keyboard. The trash icon
     deletes a preset; one always stays.
-- **Plugins tab**: switch plugins on or off, remove imported ones, **Import** one from your Downloads
-  folder (a `.zip` or a folder with a `plugin.json`), or **Rescan** after copying one in by hand.
-  Imported plugins start switched off.
+- **Settings**: the plugin's own settings, if it has any (see `settings` in plugin.json below).
+- **About**: what the plugin is, its version, author and folder; **Remove** for imported ones.
+
+**Import** on the Plugins sheet installs a plugin from your Downloads folder (a `.zip` or a folder with a
+`plugin.json`); **Rescan** there picks up one you copied in by hand. Imported plugins start switched off.
 
 > Plugins are programs that run on your PC with your rights while they're switched on. Install only
 > plugins you trust.
@@ -73,6 +88,27 @@ a lap counts only if it was valid and didn't go through the pits.
 Aero and suspension damage come from the game's local REST API (`http://localhost:6397`, the data of its
 repair screen), polled once a second while you drive; without it the Damage widget shows dents only.
 
+### The System widgets
+
+| Widget | Shows |
+|---|---|
+| FPS | frames per second and frame time; green at the headset's refresh rate, yellow around half, red below; "SS" while Smart Smoothing runs |
+| Frame time graph | the last 10 / 30 / 60 s of frame time against the headset's frame budget; Smart Smoothing as a violet strip |
+| Frame rate stability | average, 1% low and lowest frame rate over the last 30 s or minute, the share of time at full rate and with Smart Smoothing |
+| Headset | refresh rate, Smart Smoothing (on / off / running), render quality, Quad Views, Center Rendering, the Pimax EVO profile |
+| GPU | load, video memory, temperature, clock, power and fan of the headset's graphics card |
+| CPU | load, the busiest thread (games often wait on one), the clock; optionally a bar per thread |
+| Memory | RAM in use and the game's own share |
+| Summary | one line: FPS, GPU load and temperature, CPU, RAM; optionally "GPU-bound" / "CPU-bound" when the game misses the refresh rate |
+| Clock | the time (24 h / 12 h, with seconds), optionally the date |
+| Session time | how long you've been in the headset (since it last woke from idle) and in this game; an optional break reminder |
+
+The frame rate is the one `pi_server` measures for the app in front (what Pimax's own overlay shows); with no
+game it's the overlay's own. Smart Smoothing and the GPU load (on GPUs other than NVIDIA) come from
+`pi_server` too. CPU and memory come from the Windows performance counters, an NVIDIA GPU's details from NVML
+(part of the driver); other GPUs show load and video memory only. CPU temperature isn't shown: Windows can't
+read it without a kernel driver. Nothing is sampled while no System widget is shown.
+
 ## Writing a plugin
 
 A plugin is a folder:
@@ -100,9 +136,13 @@ protocol header for C and C++ is `sdk/include/pvrbo_plugin.h`.
   "description": "A digital clock",
   "protocol": 1,
   "run": { "exe": "pythonw.exe", "args": ["clock.py"] },
+  "settings": [
+    { "id": "format", "label": "Format", "choices": ["24 h", "12 h"], "default": 0 }
+  ],
   "widgets": [
     { "id": "clock", "name": "Clock", "description": "The time", "width": 480, "height": 160,
-      "widthMeters": 0.16, "onlyWhileDriving": false }
+      "widthMeters": 0.16, "onlyWhileDriving": false,
+      "options": [ { "id": "seconds", "label": "Seconds", "choices": ["Hide", "Show"] } ] }
   ]
 }
 ```
@@ -110,7 +150,7 @@ protocol header for C and C++ is `sdk/include/pvrbo_plugin.h`.
 | Field | Required | Meaning |
 |---|---|---|
 | `id` | yes | 1-64 characters: `a-z A-Z 0-9 . _ -`. Unique; also the install folder name. `builtin*` is reserved. |
-| `name`, `version`, `author`, `description` | no | shown in the Plugins tab |
+| `name`, `version`, `author`, `description` | no | shown on the Plugins sheet and the plugin's About tab |
 | `protocol` | no | `1` (the only version so far) |
 | `run.exe` | yes | the program: a path inside the plugin folder (`bin/plugin.exe`), or a program on `PATH` (`pythonw.exe`, `node.exe`). `..` isn't allowed. |
 | `run.args` | no | arguments, before the ones the overlay adds |
@@ -119,6 +159,10 @@ protocol header for C and C++ is `sdk/include/pvrbo_plugin.h`.
 | `widgets[].width`, `height` | yes | the image size in pixels, 16-4096 |
 | `widgets[].widthMeters` | no | default width in VR (0.05-2, default 0.25). About 0.25 m at 0.8 m away is comfortable for text 30 px high in a 600 px wide image. |
 | `widgets[].onlyWhileDriving` | no | show it only while a supported sim is on track (default `false`) |
+| `settings` | no | up to 12 settings for the plugin's Settings tab, each a choice between 2-6 buttons: `id` (unique), `label`, `choices` (the button texts), `default` (index, 0 if left out) |
+| `widgets[].options` | no | up to 3 options of the same form, shown on the widget's page |
+
+The overlay keeps the choices in the plugin's presets: switching preset switches them too.
 
 ### How the overlay runs it
 
@@ -128,13 +172,14 @@ When the plugin is switched on (and each time the overlay starts with it on), th
    `Local\PVRBetterOverlay.Plugin.<plugin id>.<widget id>`, and fills in its header;
 2. starts `run.exe` with the plugin folder as the working directory and these extra arguments:
    `--pvrbo-protocol 1 --pvrbo-plugin <plugin id>`, and the environment variables `PVRBO_PROTOCOL=1`,
-   `PVRBO_PLUGIN_ID` and `PVRBO_SECTION_PREFIX` (the section name without the widget id);
+   `PVRBO_PLUGIN_ID`, `PVRBO_SECTION_PREFIX` (the section name without the widget id) and
+   `PVRBO_SETTINGS_FILE` (see below);
 3. puts the process in a job object, so the plugin and any processes it starts end when the overlay
    exits or the plugin is switched off. There's no shutdown message: keep anything that must survive
    saved as you go.
 
 If the program exits by itself, the overlay starts it again after 2 s, then 4 s. After the third time it
-gives up and the Plugins tab says so; switching the plugin off and on tries again. The program has no
+gives up and its card on the Plugins sheet says so; switching the plugin off and on tries again. The program has no
 window and no console, so write a log file if you need one.
 
 ### The shared memory
@@ -150,7 +195,8 @@ Each section is a 64-byte header followed by the image:
 | 16 | `stride` | overlay | bytes per row: `width * 4` |
 | 20 | `host_flags` | overlay | bit 0 `SHOWN`: on screen now; bit 1 `EDITING`: the user is arranging widgets; bit 2 `DRIVING`: a supported sim is on track |
 | 24 | `frame_seq` | plugin | frame counter, see below |
-| 28-63 | reserved | | zero |
+| 28 | `settings_seq` | overlay | goes up each time the settings file changes |
+| 32-63 | reserved | | zero |
 
 The image is `height` rows of `width` pixels, top row first. Each pixel is 4 bytes: **B, G, R, A** with
 **premultiplied alpha** (color already multiplied by alpha), in sRGB. That's what Direct2D, Skia, Cairo,
@@ -171,6 +217,21 @@ and skip drawing while `SHOWN` is clear. While `EDITING` is set, show something 
 **Opening the section.** The overlay creates the sections before it starts your program. Open them with
 `OpenFileMapping` (or Python's `mmap.mmap(-1, size, tagname=name)`) and wait for `magic` before writing.
 If it isn't there yet, retry once a second.
+
+**Settings.** `PVRBO_SETTINGS_FILE` names a JSON file with the active preset's choices. The overlay writes
+it before starting the plugin and again on every change, then bumps `settings_seq` in every widget's header:
+read the file again when it changes.
+
+```json
+{
+  "plugin": "example.clock", "preset": "Default", "theme": "standard", "transparent": false,
+  "settings": { "format": { "index": 1, "value": "12 h" } },
+  "widgets": { "clock": { "enabled": true, "options": { "seconds": { "index": 0, "value": "Hide" } } } }
+}
+```
+
+`theme` (`standard`, `detailed`, `large`, `minimal`) and `transparent` are the preset's look, in case you
+want to match it.
 
 Opacity, fading, gaze dimming and placement are the overlay's job. Your image is shown as it is, faded
 as a whole.
@@ -216,8 +277,9 @@ Everything is in `%LOCALAPPDATA%\PVRBetterOverlay`:
 | Path | What |
 |---|---|
 | `plugins\<id>\` | installed plugins |
-| `widgets\widgets.json` | the active preset and which plugins are on |
-| `widgets\presets\<name>.json` | one file per preset |
+| `widgets\widgets.json` | each plugin's active preset and which plugins are on |
+| `widgets\presets\<plugin id>\<name>.json` | one file per preset |
+| `widgets\settings\<plugin id>.json` | the active preset's choices, for the plugin to read |
 | `sim\deltabest\<track - class>.txt` | best lap per track and class, for the delta |
 | `sim\usage\<track - class>.txt` | fuel and energy per lap |
 
@@ -225,23 +287,32 @@ A preset file:
 
 ```json
 {
+  "format": 2,
   "name": "GT3 endurance",
-  "style": "minimal",
+  "style": "standard",
+  "transparent": false,
   "gazeDim": false,
   "game": "le mans ultimate.exe",
+  "positions": "recentered",
   "widgets": {
-    "builtin.simracing/delta": {
+    "delta": {
       "enabled": true, "anchor": "world",
       "position": [0.0, -0.06, -0.85], "orientation": [0, 0, 0, 1], "width": 0.26,
       "opacity": 1, "locked": false, "options": { "scale": 1 }
     },
-    "example.clock/clock": { "enabled": true, "anchor": "head", "opacity": 0.85, "locked": false, "options": {} }
-  }
+    "radar": { "enabled": true, "anchor": "head", "opacity": 0.85, "locked": false, "options": {} }
+  },
+  "settings": {}
 }
 ```
 
 `position` (meters) and `orientation` (quaternion x, y, z, w) are relative to the recentered pose for
 `"world"` widgets (`"positions": "recentered"`) and to the head for `"head"` ones (+x right, +y up, -z
 forward). A widget without them appears at its default spot the next time it's shown. Presets from before
-`"positions"` existed kept raw tracking coordinates: their cockpit widgets go back to their default spots
+`"positions"` existed kept raw tracking coordinates: their in-place widgets go back to their default spots
 once (sizes stay).
+
+Presets from before each plugin had its own (one preset for all plugins, widgets keyed `plugin/widget`)
+are split per plugin the first time this version starts; the old files move to `widgets\presets\v1\`.
+Their themes map to the new ones: Minimal to Standard, Broadcast to Detailed, Instrument to Large, Float to
+Standard with a transparent background.

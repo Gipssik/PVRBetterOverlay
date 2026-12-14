@@ -2,6 +2,7 @@
 
 // The toolbar that floats just below the screens:
 //   [Games] [Theater] [Passthrough] [Keyboard] | [Screenshot] [Record] | [Calibrate] [Windows] [Widgets] [Settings]   14:32
+//                                                                                                        L 80%  R 65%
 // Icon buttons (Segoe Fluent Icons) with small labels; everything rarely used lives in the Settings sheet.
 // Drawn with Direct2D into a quad layer, only when its state changes. Interaction (which hand, press/
 // release) lives in the overlay; this class knows the layout, hit testing and drawing.
@@ -37,6 +38,7 @@ public:
         int recordSeconds = 0;
         ShotUiState shot = ShotUiState::Idle;
         std::wstring clock;
+        int battery[2] = {-1, -1};  // controller batteries in percent (left, right); -1 = not connected / unknown
         bool operator==(const State&) const = default;
     };
 
@@ -62,6 +64,7 @@ private:
     winrt::com_ptr<IDWriteTextFormat> m_iconFormat;
     winrt::com_ptr<IDWriteTextFormat> m_labelFormat;
     winrt::com_ptr<IDWriteTextFormat> m_clockFormat;
+    winrt::com_ptr<IDWriteTextFormat> m_batteryFormat;
     State m_drawn;
     bool m_hasImage = false;
 };

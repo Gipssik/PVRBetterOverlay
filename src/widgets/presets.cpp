@@ -20,19 +20,28 @@ using winrt::Windows::Data::Json::JsonValue;
 using winrt::Windows::Data::Json::JsonValueType;
 
 namespace {
+constexpr int kFormat = 2;  // 2: one plugin per preset, the themes by density
+
 const wchar_t* styleKey(Style s) {
     switch (s) {
-        case Style::Broadcast: return L"broadcast";
-        case Style::Instrument: return L"instrument";
-        case Style::Float: return L"float";
-        default: return L"minimal";
+        case Style::Detailed: return L"detailed";
+        case Style::Large: return L"large";
+        case Style::Minimal: return L"minimal";
+        default: return L"standard";
     }
 }
 Style styleFromKey(const std::wstring& k) {
-    if (k == L"broadcast") return Style::Broadcast;
-    if (k == L"instrument" || k == L"hologram") return Style::Instrument;  // hologram: an earlier look
-    if (k == L"float") return Style::Float;
-    return Style::Minimal;  // also "glass", an earlier look
+    if (k == L"detailed") return Style::Detailed;
+    if (k == L"large") return Style::Large;
+    if (k == L"minimal") return Style::Minimal;
+    return Style::Standard;
+}
+// The looks from before the themes went by density, onto the theme that kept their look.
+Style styleFromLegacyKey(const std::wstring& k, bool& transparent) {
+    transparent = k == L"float";
+    if (k == L"broadcast") return Style::Detailed;
+    if (k == L"instrument" || k == L"hologram") return Style::Large;
+    return Style::Standard;  // minimal, float, glass
 }
 
 std::wstring str(const JsonObject& o, const wchar_t* key, const std::wstring& fallback = L"") {
@@ -124,11 +133,13 @@ std::wstring presetFileName(const std::wstring& name) {
 
 std::string presetToJson(const Preset& p) {
     JsonObject o;
+    o.SetNamedValue(L"format", JsonValue::CreateNumberValue(kFormat));
     o.SetNamedValue(L"name", JsonValue::CreateStringValue(p.name));
     o.SetNamedValue(L"style", JsonValue::CreateStringValue(styleKey(p.style)));
+    o.SetNamedValue(L"transparent", JsonValue::CreateBooleanValue(p.transparent));
     o.SetNamedValue(L"gazeDim", JsonValue::CreateBooleanValue(p.gazeDim));
     o.SetNamedValue(L"game", JsonValue::CreateStringValue(p.game));
-    // Cockpit positions are relative to the recentered pose (where you looked when you last held Home).
+    // In-place positions are relative to the recentered pose (where you looked when you last held Home).
     o.SetNamedValue(L"positions", JsonValue::CreateStringValue(L"recentered"));
     JsonObject widgets;
     for (const auto& [key, w] : p.widgets) {
@@ -149,6 +160,9 @@ std::string presetToJson(const Preset& p) {
         widgets.SetNamedValue(winrt::to_hstring(key), j);
     }
     o.SetNamedValue(L"widgets", widgets);
+    JsonObject settings;
+    for (const auto& [k, v] : p.settings) settings.SetNamedValue(winrt::to_hstring(k), JsonValue::CreateNumberValue(v));
+    o.SetNamedValue(L"settings", settings);
     return winrt::to_string(o.Stringify());
 }
 
@@ -158,10 +172,15 @@ bool presetFromJson(const std::string& json, Preset& p) {
     const JsonObject& o = *parsed;
     p = Preset{};
     p.name = str(o, L"name");
-    p.style = styleFromKey(str(o, L"style", L"minimal"));
+    if (num(o, L"format", 1) >= kFormat) {
+        p.style = styleFromKey(str(o, L"style"));
+        p.transparent = boolean(o, L"transparent", false);
+    } else {
+        p.style = styleFromLegacyKey(str(o, L"style"), p.transparent);
+    }
     p.gazeDim = boolean(o, L"gazeDim", false);
     p.game = str(o, L"game");
-    // Earlier presets kept cockpit positions in raw tracking space, which moves between runs: those widgets
+    // Earlier presets kept in-place positions in raw tracking space, which moves between runs: those widgets
     // go back to their default spots (relative to the recentered pose), keeping their size.
     const bool recentered = str(o, L"positions") == L"recentered";
     if (o.HasKey(L"widgets") && o.GetNamedValue(L"widgets").ValueType() == JsonValueType::Object) {
@@ -199,12 +218,78 @@ bool presetFromJson(const std::string& json, Preset& p) {
             p.widgets[winrt::to_string(kv.Key())] = std::move(w);
         }
     }
+    if (o.HasKey(L"settings") && o.GetNamedValue(L"settings").ValueType() == JsonValueType::Object) {
+        for (const auto& kv : o.GetNamedObject(L"settings")) {
+            if (kv.Value().ValueType() == JsonValueType::Number) {
+                p.settings[winrt::to_string(kv.Key())] = static_cast<int>(kv.Value().GetNumber());
+            }
+        }
+    }
     return true;
+}
+
+std::map<std::string, Preset> splitLegacyPreset(const Preset& p) {
+    std::map<std::string, Preset> out;
+    for (const auto& [key, w] : p.widgets) {
+        const size_t slash = key.find('/');
+        if (slash == std::string::npos || slash == 0 || slash + 1 >= key.size()) continue;
+        Preset& q = out[key.substr(0, slash)];
+        if (q.name.empty()) {
+            q.name = p.name;
+            q.style = p.style;
+            q.transparent = p.transparent;
+            q.gazeDim = p.gazeDim;
+            q.game = p.game;
+        }
+        q.widgets[key.substr(slash + 1)] = w;
+    }
+    return out;
+}
+
+namespace {
+// {"index": 1, "value": "Imperial"} for each option, from the saved values (else the default).
+JsonObject choices(const std::vector<OptionDef>& defs, const std::map<std::string, int>& values) {
+    JsonObject out;
+    for (const auto& d : defs) {
+        int index = d.defaultIndex;
+        const auto it = values.find(d.key);
+        if (it != values.end() && it->second >= 0 && it->second < static_cast<int>(d.choices.size())) index = it->second;
+        JsonObject c;
+        c.SetNamedValue(L"index", JsonValue::CreateNumberValue(index));
+        c.SetNamedValue(L"value", JsonValue::CreateStringValue(index < static_cast<int>(d.choices.size()) ? d.choices[index] : L""));
+        out.SetNamedValue(winrt::to_hstring(d.key), c);
+    }
+    return out;
+}
+}  // namespace
+
+std::string pluginSettingsJson(const std::string& pluginId, const Preset& p, const std::vector<OptionDef>& settings,
+                               const std::vector<WidgetInfo>& widgets) {
+    JsonObject o;
+    o.SetNamedValue(L"plugin", JsonValue::CreateStringValue(winrt::to_hstring(pluginId)));
+    o.SetNamedValue(L"preset", JsonValue::CreateStringValue(p.name));
+    o.SetNamedValue(L"theme", JsonValue::CreateStringValue(styleKey(p.style)));
+    o.SetNamedValue(L"transparent", JsonValue::CreateBooleanValue(p.transparent));
+    o.SetNamedValue(L"settings", choices(settings, p.settings));
+    JsonObject ws;
+    for (const auto& w : widgets) {
+        static const Placement kOff;
+        const auto it = p.widgets.find(w.id);
+        const Placement& pl = it != p.widgets.end() ? it->second : kOff;
+        JsonObject j;
+        j.SetNamedValue(L"enabled", JsonValue::CreateBooleanValue(pl.enabled));
+        j.SetNamedValue(L"options", choices(w.options, pl.options));
+        ws.SetNamedValue(winrt::to_hstring(w.id), j);
+    }
+    o.SetNamedValue(L"widgets", ws);
+    return winrt::to_string(o.Stringify());
 }
 
 std::string stateToJson(const WidgetState& s) {
     JsonObject o;
-    o.SetNamedValue(L"activePreset", JsonValue::CreateStringValue(s.activePreset));
+    JsonObject active;
+    for (const auto& [id, name] : s.activePresets) active.SetNamedValue(winrt::to_hstring(id), JsonValue::CreateStringValue(name));
+    o.SetNamedValue(L"activePresets", active);
     JsonObject plugins;
     for (const auto& [id, on] : s.pluginsEnabled) plugins.SetNamedValue(winrt::to_hstring(id), JsonValue::CreateBooleanValue(on));
     o.SetNamedValue(L"plugins", plugins);
@@ -215,7 +300,12 @@ bool stateFromJson(const std::string& json, WidgetState& s) {
     const auto parsed = parse(json);
     if (!parsed) return false;
     s = WidgetState{};
-    s.activePreset = str(*parsed, L"activePreset");
+    s.legacyActivePreset = str(*parsed, L"activePreset");
+    if (parsed->HasKey(L"activePresets") && parsed->GetNamedValue(L"activePresets").ValueType() == JsonValueType::Object) {
+        for (const auto& kv : parsed->GetNamedObject(L"activePresets")) {
+            if (kv.Value().ValueType() == JsonValueType::String) s.activePresets[winrt::to_string(kv.Key())] = kv.Value().GetString().c_str();
+        }
+    }
     if (parsed->HasKey(L"plugins") && parsed->GetNamedValue(L"plugins").ValueType() == JsonValueType::Object) {
         for (const auto& kv : parsed->GetNamedObject(L"plugins")) {
             if (kv.Value().ValueType() == JsonValueType::Boolean) s.pluginsEnabled[winrt::to_string(kv.Key())] = kv.Value().GetBoolean();
