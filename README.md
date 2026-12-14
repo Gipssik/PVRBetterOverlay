@@ -71,8 +71,8 @@ like the original, draws it over games and sends the home button to it.
 | ![Le Mans Ultimate cockpit with the radar over the track and lap times, fuel / energy, tyres and damage widgets by the dashboard](docs/screenshots/racing.jpg) | ![Le Mans Ultimate cockpit with the relative widget above the A-pillar](docs/screenshots/racing-relative.jpg) |
 | **OBS's undocked chat beside the screens, added from the Windows sheet** | **A window's settings: over games, where it stays, opacity** |
 | ![OBS's chat window in VR to the left of the screens, with its bar and corner handles, and the Windows sheet's Add a window tab](docs/screenshots/windows.jpg) | ![A window's page in the Windows sheet: over games, in place or with your head, opacity, reset position, show on desktop, remove](docs/screenshots/window-settings.jpg) |
-| **Widgets sheet in the game** | **A widget's settings** |
-| ![Widgets sheet over the game: each widget's switch and where it stays](docs/screenshots/widgets.jpg) | ![Inputs widget settings: stays, opacity, locked, pedals, steering, clutch](docs/screenshots/widget-settings.jpg) |
+| **System widgets arranged from the System plugin's page** | **A widget's settings** |
+| ![System widgets around the System plugin's page: frame time, summary, FPS, clock, GPU, stability, memory, CPU, session and headset](docs/screenshots/system-widgets.jpg) | ![Inputs widget settings: stays, opacity, locked, pedals, steering, clutch](docs/screenshots/widget-settings.jpg) |
 
 ## Install
 
