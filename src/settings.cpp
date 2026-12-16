@@ -99,6 +99,9 @@ Settings Settings::load(const std::wstring& path) {
     }
     s.srgb = readBool(path, L"srgb", s.srgb);
     s.environment = readBool(path, L"environment", s.environment);
+    s.background = readString(path, L"background_image");
+    s.backgroundOn = readBool(path, L"background_on", s.backgroundOn);
+    if (const auto clock = readString(path, L"clock"); !clock.empty()) s.clock = clock;
     s.recordFps = static_cast<int>(readFloat(path, L"record_fps", static_cast<float>(s.recordFps), 15, 120));
     s.recordBitrateMbps =
         static_cast<int>(readFloat(path, L"record_bitrate_mbps", static_cast<float>(s.recordBitrateMbps), 5, 100));
@@ -106,6 +109,7 @@ Settings Settings::load(const std::wstring& path) {
     s.recordMic = readBool(path, L"record_mic", s.recordMic);
     s.pointerPitchDeg = readFloat(path, L"pointer_pitch_deg", s.pointerPitchDeg, -90.0f, 90.0f);
     s.pointerSmoothing = readFloat(path, L"pointer_smoothing", s.pointerSmoothing, 0.0f, 0.95f);
+    if (const auto type = readString(path, L"controller_type"); !type.empty()) s.controllerType = type;
     s.updateCheck = readBool(path, L"update_check", s.updateCheck);
     s.updateSkipped = readString(path, L"update_skipped");
     for (size_t i = 0; i < kShortcutCount; ++i) {
@@ -131,6 +135,9 @@ void Settings::save(const std::wstring& path) const {
     }
     writeBool(path, L"srgb", srgb);
     writeBool(path, L"environment", environment);
+    writeString(path, L"background_image", background);
+    writeBool(path, L"background_on", backgroundOn);
+    writeString(path, L"clock", clock);
     writeFloat(path, L"record_fps", static_cast<float>(recordFps));
     writeFloat(path, L"record_bitrate_mbps", static_cast<float>(recordBitrateMbps));
     writeBool(path, L"record_system_audio", recordSystemAudio);
@@ -138,6 +145,7 @@ void Settings::save(const std::wstring& path) const {
     WritePrivateProfileStringW(kSection, L"floor_below_eyes_m", nullptr, path.c_str());  // retired key
     writeFloat(path, L"pointer_pitch_deg", pointerPitchDeg);
     writeFloat(path, L"pointer_smoothing", pointerSmoothing);
+    writeString(path, L"controller_type", controllerType);
     writeBool(path, L"update_check", updateCheck);
     writeString(path, L"update_skipped", updateSkipped);
     for (size_t i = 0; i < kShortcutCount; ++i) {

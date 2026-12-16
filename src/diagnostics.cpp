@@ -318,7 +318,7 @@ int runControllerPreview(const std::wstring& outDir) {
 
     int saved = 0;
     for (int hand = 0; hand < 2; ++hand) {
-        const ControllerModel model = loadControllerModel(device.get(), ctx.get(), hand);
+        const ControllerModel model = loadControllerModel(device.get(), ctx.get(), ControllerKind::Crystal, hand);
         if (!model.mesh.valid()) continue;
         // Hand pose at the origin pointing forward; view from 25 cm in front, slightly above and to the side.
         const Pose hand0{};
@@ -394,6 +394,8 @@ int runPanelPreview(const std::wstring& outDir) {
     busy.updateBadge = true;
     busy.battery[0] = 82;
     busy.battery[1] = 12;  // low: red
+    busy.clock = L"12:48";
+    busy.clockSuffix = L"PM";
     Panel::State oneController = idle;
     oneController.battery[1] = 64;
     const std::pair<const wchar_t*, Panel::State> states[] = {
@@ -410,6 +412,8 @@ int runPanelPreview(const std::wstring& outDir) {
     SettingsPanel::State ss;
     ss.size = 0.45f;
     ss.sizeText = L"62°";
+    ss.pictureNote = L"Any photo works. A 360° panorama (twice as wide as high) surrounds you.";
+    ss.clock12 = true;
     ss.distance = 0.26f;
     ss.distanceText = L"1.4 m";
     ss.hover = {SettingsControl::Recenter};
@@ -623,7 +627,7 @@ int runPanelPreview(const std::wstring& outDir) {
     ws.pluginName = L"System";
     ws.pluginOn = true;
     ws.tabs = {WidgetsTab::Widgets, WidgetsTab::Look, WidgetsTab::Presets, WidgetsTab::About};
-    const char* systemIds[] = {"fps", "frametime", "stability", "headset", "gpu", "cpu", "memory", "summary", "clock", "session"};
+    const char* systemIds[] = {"fps", "frametime", "stability", "headset", "gpu", "cpu", "power", "memory", "summary", "clock", "session"};
     for (int i = 0; i < 10; ++i) {
         widgets::Widget* w = findWidget(std::string(widgets::kSystemPluginId) + "/" + systemIds[i]);
         ws.widgets.push_back({w ? w->info().name : L"?", i == 0 ? L"With your head" : L"In place", i == 0 || i == 4 || i == 8,
@@ -1024,9 +1028,10 @@ int runSystemTest() {
     for (int i = 0; i < 4; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1100));
         const auto r = hw.latest();
-        LOG("system test: #%llu CPU %ls %.0f%% (%zu threads, busiest %.0f%%) %d MHz | RAM %.1f / %.1f GB, this %.2f GB",
+        LOG("system test: #%llu CPU %ls %.0f%% (%zu threads, busiest %.0f%%) %d MHz %.0f C %.0f W | RAM %.1f / %.1f GB, this %.2f GB",
             static_cast<unsigned long long>(r.version), r.cpu.name.c_str(), r.cpu.load, r.cpu.cores.size(),
-            r.cpu.cores.empty() ? -1.0f : *std::max_element(r.cpu.cores.begin(), r.cpu.cores.end()), r.cpu.clockMhz, r.memory.usedGb,
+            r.cpu.cores.empty() ? -1.0f : *std::max_element(r.cpu.cores.begin(), r.cpu.cores.end()), r.cpu.clockMhz, r.cpu.tempC, r.cpu.powerW,
+            r.memory.usedGb,
             r.memory.totalGb, r.memory.gameGb);
         LOG("system test: GPU %ls %.0f%% VRAM %.1f / %.1f GB %.0f C %d MHz %.0f / %.0f W fan %d%%", r.gpu.name.c_str(), r.gpu.load,
             r.gpu.vramUsedGb, r.gpu.vramTotalGb, r.gpu.tempC, r.gpu.clockMhz, r.gpu.powerW, r.gpu.powerLimitW, r.gpu.fanPercent);
@@ -1091,6 +1096,26 @@ int runProbe() {
             char buf[512] = {};
             const int n = pvr_getTrackedDeviceStringProperty(session, pvrTrackedDevice_HMD, prop, buf, sizeof buf);
             LOG("probe: audio prop %d -> %d '%s'", static_cast<int>(prop), n, buf);
+        }
+        // Tracking and controllers (hold them where they're tracked while this runs).
+        LOG("probe: enable_lighthouse_tracking = %d, tracking style %d (1 IMU, 2 Lighthouse, 3 inside-out)",
+            pvr_getIntConfig(session, "enable_lighthouse_tracking", -12345),
+            pvr_getTrackedDeviceIntProperty(session, pvrTrackedDevice_HMD, pvrTrackedDeviceProp_Prop_HmdTrackingStyle_Int, -1));
+        pvrTrackingState ts{};
+        pvrInputState in{};
+        const pvrResult tr = pvr_getTrackingState(session, pvr_getTimeSeconds(env), &ts);
+        const pvrResult ir = pvr_getInputState(session, &in);
+        LOG("probe: tracking -> %d, input -> %d, head flags 0x%x", tr, ir, ts.HeadPose.StatusFlags);
+        for (int h = 0; h < 2; ++h) {
+            char type[128] = {};
+            pvr_getTrackedDeviceStringProperty(session, h == 0 ? pvrTrackedDevice_LeftController : pvrTrackedDevice_RightController,
+                                               pvrTrackedDeviceProp_ControllerType_String, type, sizeof type);
+            const auto& p = ts.HandPoses[h].ThePose.Position;
+            LOG("probe: hand %d type '%s' (%s) flags 0x%x at (%.2f, %.2f, %.2f) buttons 0x%04x trigger %.2f grip %.2f force %.2f "
+                "stick (%.2f, %.2f) pad (%.2f, %.2f)",
+                h, type, controllerKindName(controllerKindFromType(type)), ts.HandPoses[h].StatusFlags, p.x, p.y, p.z,
+                in.HandButtons[h], in.Trigger[h], in.Grip[h], in.GripForce[h], in.JoyStick[h].x, in.JoyStick[h].y, in.TouchPad[h].x,
+                in.TouchPad[h].y);
         }
         for (const char* key : {"support_hmd_volume_adjust", "volume", "hmd_volume", "audio_volume", "speaker_volume"}) {
             LOG("probe: config %s = int %d / float %.3f", key, pvr_getIntConfig(session, key, -12345),

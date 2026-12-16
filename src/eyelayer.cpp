@@ -2,6 +2,8 @@
 
 #include <d3dcompiler.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "log.h"
@@ -61,6 +63,21 @@ EnvConstants makeEnvConstants(const Pose& eye, const pvrFovPort& fov, const Envi
     c.viewport[0] = static_cast<float>(width);
     c.viewport[1] = static_cast<float>(height);
     c.viewport[2] = params.brightness;
+    if (params.picture && params.pictureWidth > 0 && params.pictureHeight > 0) {
+        const float aspect = static_cast<float>(params.pictureWidth) / static_cast<float>(params.pictureHeight);
+        if (std::fabs(aspect - 2.0f) < 0.01f) {
+            c.picture[0] = 2 * kPi;
+        } else {
+            // Half of the way around, or a quarter (and so on) for tall ones so they aren't cut off. With an even
+            // number of them, each the mirror image of the next, the last one meets the first.
+            constexpr float kMaxHalfHeight = 1.19f;  // 50 degrees up and down
+            const float pairs = std::max(1.0f, std::round(kPi / (2 * kMaxHalfHeight * aspect)));
+            c.picture[0] = kPi / pairs;
+            c.picture[1] = c.picture[0] / aspect / 2;
+        }
+        c.picture[2] = static_cast<float>(params.pictureWidth) / c.picture[0];
+        c.picture[3] = std::max(0.0f, std::log2(static_cast<float>(params.pictureHeight)) - 3);  // an eighth of its height
+    }
     return c;
 }
 
@@ -126,6 +143,20 @@ bool EyeLayer::createPipelines() {
     auto texVs = compile(shaders::kTextured, sizeof shaders::kTextured - 1, "textured", "vs", "vs_5_0");
     auto texPs = compile(shaders::kTextured, sizeof shaders::kTextured - 1, "textured", "ps", "ps_5_0");
     if (!primVs || !primPs || !envVs || !envPs || !texVs || !texPs) return false;
+
+    auto picturePs = compile(shaders::kPicture, sizeof shaders::kPicture - 1, "picture", "ps", "ps_5_0");
+    if (picturePs) {
+        winrt::check_hresult(m_device->CreatePixelShader(picturePs->GetBufferPointer(), picturePs->GetBufferSize(), nullptr,
+                                                         m_picturePs.put()));
+        D3D11_SAMPLER_DESC ps{};
+        ps.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        ps.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+        ps.AddressV = ps.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        ps.MaxLOD = D3D11_FLOAT32_MAX;
+        winrt::check_hresult(m_device->CreateSamplerState(&ps, m_panoramaSampler.put()));
+        ps.AddressU = D3D11_TEXTURE_ADDRESS_MIRROR;
+        winrt::check_hresult(m_device->CreateSamplerState(&ps, m_pictureSampler.put()));
+    }
 
     auto meshVs = compile(shaders::kMesh, sizeof shaders::kMesh - 1, "mesh", "vs", "vs_5_0");
     auto meshPs = compile(shaders::kMesh, sizeof shaders::kMesh - 1, "mesh", "ps", "ps_5_0");
@@ -457,11 +488,18 @@ bool EyeLayer::renderEnvironment(const pvrPosef& headPose, double sensorSampleTi
     m_context->IASetInputLayout(nullptr);
     m_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     m_context->VSSetShader(m_envVs.get(), nullptr, 0);
-    m_context->PSSetShader(m_envPs.get(), nullptr, 0);
+    const bool picture = params.picture && m_picturePs;
+    m_context->PSSetShader(picture ? m_picturePs.get() : m_envPs.get(), nullptr, 0);
+    if (picture) {
+        const bool panorama = makeEnvConstants({}, {}, params, 1, 1).picture[1] == 0;
+        ID3D11SamplerState* sampler = panorama ? m_panoramaSampler.get() : m_pictureSampler.get();
+        m_context->PSSetShaderResources(0, 1, &params.picture);
+        m_context->PSSetSamplers(0, 1, &sampler);
+    }
     m_context->PSSetConstantBuffers(0, 1, &cb);
     m_context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
 
-    return renderEyes(headPose, sensorSampleTime, pvrLayerFlag_Opaque, layer,
+    const bool ok = renderEyes(headPose, sensorSampleTime, pvrLayerFlag_Opaque, layer,
                       [&](int, const Pose& eye, const pvrFovPort& fov, int width, int height) {
                           const EnvConstants c = makeEnvConstants(eye, fov, params, width, height);
                           D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -471,6 +509,11 @@ bool EyeLayer::renderEnvironment(const pvrPosef& headPose, double sensorSampleTi
                               m_context->Draw(3, 0);
                           }
                       });
+    if (picture) {
+        ID3D11ShaderResourceView* none = nullptr;
+        m_context->PSSetShaderResources(0, 1, &none);
+    }
+    return ok;
 }
 
 }  // namespace pd

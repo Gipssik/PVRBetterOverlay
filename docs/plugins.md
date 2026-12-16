@@ -97,7 +97,8 @@ repair screen), polled once a second while you drive; without it the Damage widg
 | Frame rate stability | average, 1% low and lowest frame rate over the last 30 s or minute, the share of time at full rate and with Smart Smoothing |
 | Headset | refresh rate, Smart Smoothing (on / off / running), render quality, Quad Views, Center Rendering, the Pimax EVO profile |
 | GPU | load, video memory, temperature, clock, power and fan of the headset's graphics card |
-| CPU | load, the busiest thread (games often wait on one), the clock; optionally a bar per thread |
+| CPU | load, the busiest thread (games often wait on one), the clock, temperature and power; optionally a bar per thread |
+| Power | what the CPU and the graphics card draw together, each on its own, and the energy used since the headset was put on (the rest of the PC can't be measured from software) |
 | Memory | RAM in use and the game's own share |
 | Summary | one line: FPS, GPU load and temperature, CPU, RAM; optionally "GPU-bound" / "CPU-bound" when the game misses the refresh rate |
 | Clock | the time (24 h / 12 h, with seconds), optionally the date |
@@ -106,8 +107,9 @@ repair screen), polled once a second while you drive; without it the Damage widg
 The frame rate is the one `pi_server` measures for the app in front (what Pimax's own overlay shows); with no
 game it's the overlay's own. Smart Smoothing and the GPU load (on GPUs other than NVIDIA) come from
 `pi_server` too. CPU and memory come from the Windows performance counters, an NVIDIA GPU's details from NVML
-(part of the driver); other GPUs show load and video memory only. CPU temperature isn't shown: Windows can't
-read it without a kernel driver. Nothing is sampled while no System widget is shown.
+(part of the driver); other GPUs show load and video memory only. CPU power comes from
+Windows 11's energy counters. CPU temperature comes from MSI Afterburner, Core Temp or Libre Hardware Monitor,
+whichever is running: Windows can't read it without a kernel driver. Nothing is sampled while no System widget is shown.
 
 ## Writing a plugin
 

@@ -7,7 +7,8 @@
 // Widgets show while the overlay itself is hidden (racing ones only while driving). While the Plugins sheet is
 // open ("arranging") the enabled widgets show, those of the plugin whose page is open only (racing ones with
 // demo data if no sim is running), and can be grabbed. While arranging, the trigger grabs a widget; while
-// it's held the stick changes its size (up / down) and distance (left / right); it keeps facing you. Grabbing
+// it's held the stick changes its size (up / down) and distance (left / right); it keeps facing you,
+// and turning the wrist tilts it (see rollgrab.h). Grabbing
 // one of its corners instead resizes it (the corner follows the hand), and a resized widget shows a "Reset
 // size" button at its top. In-place widgets stay where they are put relative to the recentered pose (head yaw
 // and position when Home was last held, or when the headset was put on), so holding Home in a game brings
@@ -28,6 +29,7 @@
 #include "uisurface.h"
 #include "widgets/pluginhost.h"
 #include "widgets/presets.h"
+#include "widgets/rollgrab.h"
 #include "widgets/widget.h"
 
 namespace pd::widgets {
@@ -180,6 +182,7 @@ private:
         Vec3 offset;         // grab point -> widget center, world
         int corner = -1;     // resizing from this corner (0 top left, 1 top right, 2 bottom left, 3 bottom right)
         float startWidth = 0;
+        RollGrab roll;       // tilting it with the wrist
         float startX = 0, startY = 0;  // the grab point from the center, meters in the widget's plane
     };
     // What a hand points at on a widget while arranging.
