@@ -6,6 +6,7 @@
 // panel itself uses; Windows has no public API to set defaults.
 
 #include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,12 @@ public:
 
     void setLevel(float level);
     void setMuted(bool muted);
+
+    // Changes made by anything but us (the headset's volume buttons through the runtime, Windows' flyout, keys),
+    // as Windows reports them: a count that goes up, and the volume after the last change.
+    uint64_t externalChanges() const;
+    float notifiedLevel() const;
+    bool notifiedMuted() const;
 
 private:
     struct Impl;

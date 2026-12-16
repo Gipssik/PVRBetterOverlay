@@ -1,6 +1,7 @@
 #include "audio.h"
 
 #include <windows.h>
+#include <atomic>
 #include <endpointvolume.h>
 #include <mmdeviceapi.h>
 #include <propkeydef.h>
@@ -142,13 +143,70 @@ bool AudioDevices::restore(const AudioDefaults& previous) {
     return true;
 }
 
+namespace {
+// Marks the volume changes we make ourselves, so the notifications can tell them from everyone else's.
+constexpr GUID kOurChange = {0x6b1f3a52, 0x8d0e, 0x4c47, {0x9a, 0x51, 0x2f, 0x6e, 0x0c, 0x4b, 0x7d, 0x13}};
+
+// Windows calls this on its own thread whenever the endpoint's volume or mute changes.
+class VolumeNotify : public IAudioEndpointVolumeCallback {
+public:
+    std::atomic<float> level{0};
+    std::atomic<bool> muted{false};
+    std::atomic<uint64_t> external{0};
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refs; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG n = --m_refs;
+        if (n == 0) delete this;
+        return n;
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IAudioEndpointVolumeCallback)) {
+            *out = static_cast<IAudioEndpointVolumeCallback*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    HRESULT STDMETHODCALLTYPE OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA data) override {
+        if (!data) return S_OK;
+        level = data->fMasterVolume;
+        muted = data->bMuted != FALSE;
+        if (!IsEqualGUID(data->guidEventContext, kOurChange)) ++external;
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> m_refs{1};
+};
+}  // namespace
+
 struct HeadsetVolume::Impl {
     winrt::com_ptr<IAudioEndpointVolume> volume;
     std::wstring id;  // device the volume belongs to
+    VolumeNotify* notify = new VolumeNotify;
+    bool registered = false;
+
+    void unwatch() {
+        if (registered && volume) volume->UnregisterControlChangeNotify(notify);
+        registered = false;
+    }
+    void watch() {
+        if (volume && !registered) registered = SUCCEEDED(volume->RegisterControlChangeNotify(notify));
+    }
+    ~Impl() {
+        unwatch();
+        notify->Release();
+    }
 };
 
 HeadsetVolume::HeadsetVolume() : m_impl(new Impl) {}
 HeadsetVolume::~HeadsetVolume() { delete m_impl; }
+
+uint64_t HeadsetVolume::externalChanges() const { return m_impl->notify->external.load(); }
+float HeadsetVolume::notifiedLevel() const { return m_impl->notify->level.load(); }
+bool HeadsetVolume::notifiedMuted() const { return m_impl->notify->muted.load(); }
 
 void HeadsetVolume::refresh(const std::wstring& deviceId) {
     auto e = enumerator();
@@ -165,12 +223,14 @@ void HeadsetVolume::refresh(const std::wstring& deviceId) {
     }
     const std::wstring id = pd::deviceId(device.get());
     if (id != m_impl->id || !m_impl->volume) {
+        m_impl->unwatch();
         m_impl->volume = nullptr;
         m_impl->id = id;
         m_name.clear();
         if (device) {
             const HRESULT hr = device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, m_impl->volume.put_void());
             if (FAILED(hr)) LOG("audio: headset volume unavailable (0x%08lx)", hr);
+            m_impl->watch();
             m_name = friendlyName(device.get());
         }
         if (id != m_requested || fallback != m_fallback) {
@@ -185,9 +245,12 @@ void HeadsetVolume::refresh(const std::wstring& deviceId) {
     float level = 0;
     BOOL muted = FALSE;
     if (FAILED(m_impl->volume->GetMasterVolumeLevelScalar(&level)) || FAILED(m_impl->volume->GetMute(&muted))) {
+        m_impl->unwatch();
         m_impl->volume = nullptr;  // device went away; next refresh looks again
         return;
     }
+    m_impl->notify->level = level;
+    m_impl->notify->muted = muted != FALSE;
     m_level = level;
     m_muted = muted != FALSE;
     m_valid = true;
@@ -196,15 +259,15 @@ void HeadsetVolume::refresh(const std::wstring& deviceId) {
 void HeadsetVolume::setLevel(float level) {
     if (!m_impl->volume) return;
     level = level < 0 ? 0 : level > 1 ? 1 : level;
-    if (SUCCEEDED(m_impl->volume->SetMasterVolumeLevelScalar(level, nullptr))) {
+    if (SUCCEEDED(m_impl->volume->SetMasterVolumeLevelScalar(level, &kOurChange))) {
         m_level = level;
         // Turning the volume up unmutes, like the Windows volume flyout.
-        if (m_muted && level > 0 && SUCCEEDED(m_impl->volume->SetMute(FALSE, nullptr))) m_muted = false;
+        if (m_muted && level > 0 && SUCCEEDED(m_impl->volume->SetMute(FALSE, &kOurChange))) m_muted = false;
     }
 }
 
 void HeadsetVolume::setMuted(bool muted) {
-    if (m_impl->volume && SUCCEEDED(m_impl->volume->SetMute(muted, nullptr))) m_muted = muted;
+    if (m_impl->volume && SUCCEEDED(m_impl->volume->SetMute(muted, &kOurChange))) m_muted = muted;
 }
 
 }  // namespace pd

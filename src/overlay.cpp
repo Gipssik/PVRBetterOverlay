@@ -86,6 +86,9 @@ Overlay::~Overlay() {
     m_windows.shutdown();
     m_notice.shutdown();
     m_windowGroup.eye.shutdown();
+    m_inputs.stop();
+    m_hud.shutdown();
+    m_hudGroup.eye.shutdown();
     destroyScreens();
     if (m_session) pvr_destroySession(m_session);
     if (m_env) pvr_shutdown(m_env);
@@ -117,6 +120,14 @@ bool Overlay::initialize() {
         m_hmdName.assign(hmd.ProductName, hmd.ProductName + strnlen(hmd.ProductName, sizeof hmd.ProductName));
     }
 
+    // Hands-free mode reads the headset's buttons; what the runtime says it has, for the log.
+    m_volumeInHeadset = pvr_getIntConfig(m_session, "support_hmd_volume_adjust", 0) == 1;
+    LOG("headset buttons: hmd_buttons_capacity %d, hmd_buttons %d, volume %s",
+        pvr_getIntConfig(m_session, "hmd_buttons_capacity", -1), pvr_getIntConfig(m_session, "hmd_buttons", -1),
+        m_volumeInHeadset ? "in the headset (its buttons turn it)" : "the Windows device's (the volume buttons turn it here)");
+    m_inputs.start();
+    updateInputWanted();
+
     // The runtime doesn't report display_blank back (reads -1), so after a restart while the screen was
     // off (deploy, crash) nothing would ever switch it on again. Start from a known state: on. The idle
     // timer turns it off again if the headset isn't moving.
@@ -135,6 +146,7 @@ bool Overlay::initialize() {
         m_panelOk = m_panel.initialize(m_session, m_device.get(), m_context.get());
         m_gamesPanelOk = m_gamesPanel.initialize(m_session, m_device.get(), m_context.get());
         m_settingsPanelOk = m_settingsPanel.initialize(m_session, m_device.get(), m_context.get());
+        m_hudOk = m_hud.initialize(m_session, m_device.get(), m_context.get());
         m_keyboardPanelOk = m_keyboardPanel.initialize(m_session, m_device.get(), m_context.get());
         m_widgetsPanelOk = m_widgetsPanel.initialize(m_session, m_device.get(), m_context.get());
         m_widgetsOk = m_widgets.initialize(m_session, m_device.get(), m_context.get());
@@ -314,6 +326,7 @@ void Overlay::recenter(const pvrPosef& head) {
     m_anchor.orientation = quatFromYaw(yawOf(h.orientation));  // keep screens upright
     m_anchor.position = h.position;
     m_anchorValid = true;
+    m_screensAnchor = m_anchor;
     LOG("recentered at (%.2f, %.2f, %.2f) yaw %.1f deg", h.position.x, h.position.y, h.position.z,
         yawOf(h.orientation) * 180.0f / kPi);
 }
@@ -321,7 +334,13 @@ void Overlay::recenter(const pvrPosef& head) {
 void Overlay::setVisible(bool visible, const char* reason) {
     if (m_visible == visible) return;
     m_visible = visible;
+    if (visible && m_settings.screensToView && m_anchorValid && m_lastHeadValid) {
+        // Only the screens (and the toolbar and sheets with them) come to where you look; the rest stays.
+        m_screensAnchor.orientation = quatFromYaw(yawOf(m_lastHead.orientation));
+        m_screensAnchor.position = m_lastHead.position;
+    }
     if (!visible) {
+        stopShortcutCapture();
         m_pointer.releaseAll();
         m_keys.releaseAll();  // nothing stays held in Windows while the overlay is away
         returnFocusToGame();
@@ -400,8 +419,9 @@ void Overlay::togglePassthrough() {
 // hidden but no game is running, so our environment (or the passthrough view) replaces Pimax's space
 // background, and whenever widgets or pinned windows show over the game.
 bool Overlay::wantComposited() const {
-    return m_visible || wantEnvironment() || wantPassthroughLayer() || (m_widgetsOk && m_widgets.wantComposited()) ||
-           (m_windowsOk && m_windows.wantComposited());
+    return m_visible || wantEnvironment() || wantPassthroughLayer() ||
+           (m_widgetsOk && !m_widgetsHidden && m_widgets.wantComposited()) ||
+           (m_windowsOk && !m_pinnedHidden && m_windows.wantComposited()) || m_frameNow < m_volumeHudUntil;
 }
 
 // What the System widgets show. Read only while one of them is switched on and the headset is awake (so the
@@ -575,6 +595,17 @@ void Overlay::buildPointerVisuals(std::vector<Ribbon>& ribbons, std::vector<Dot>
     for (int h = 0; h < 2 && !m_devHideControllers; ++h) {
         const HandRay& r = m_pointer.ray(h);
         if (!r.tracked) continue;
+        if (h == m_pointer.gazeHand()) {
+            // Hands-free: a dot where you look (on what it points at, else ahead).
+            const Color dot = r.pressed ? Color{0.45f, 0.75f, 1.0f, 0.95f} : Color{0.95f, 0.97f, 1.0f, 0.8f};
+            if (r.hit || r.onPanel) {
+                const float distance = length(r.point - r.origin);
+                dots.push_back({r.point, 0.0035f + 0.0035f * distance, dot});
+            } else {
+                dots.push_back({r.origin + r.dir * 1.5f, 0.008f, {dot.r, dot.g, dot.b, 0.4f}});
+            }
+            continue;
+        }
 
         // The real controller model (from Pimax's SteamVR driver), placed like OpenXR games place it.
         const Pose hand{r.orientation, r.origin};
@@ -622,6 +653,7 @@ void Overlay::applyLayoutAdjust(const LayoutAdjust& adjust, float dt, double now
 }
 
 void Overlay::pulse(int hand) {
+    if (m_gazeActive && hand == m_pointer.gazeHand()) return;  // no controller to buzz
     const auto device = hand == 0 ? pvrTrackedDevice_LeftController : pvrTrackedDevice_RightController;
     pvr_triggerHapticPulse(m_session, device, 0.3f, 0.02f, 0.0f);
 }
@@ -700,7 +732,7 @@ PanelTarget Overlay::computePanelTarget(const std::vector<QuadPlacement>& placem
     Pose local;
     local.position = {0, y, -distance};
     local.orientation = quatFromAxisAngle({1, 0, 0}, std::atan2(y, distance));  // tilt to face the eyes
-    p.pose = compose(m_anchor, local);
+    p.pose = compose(m_screensAnchor, local);
     return p;
 }
 
@@ -725,6 +757,15 @@ PanelTarget Overlay::placePanel(const PanelTarget& ideal, float dt) {
     return m_panelShown;
 }
 
+std::pair<int, int> Overlay::sheetPixels(Sheet sheet) {
+    switch (sheet) {
+        case Sheet::Settings: return {SettingsPanel::kWidth, SettingsPanel::kHeight};
+        case Sheet::Widgets: return {WidgetsPanel::kWidth, WidgetsPanel::kHeight};
+        case Sheet::Windows: return {WindowsPanel::kWidth, WindowsPanel::kHeight};
+        default: return {GamesPanel::kWidth, GamesPanel::kHeight};
+    }
+}
+
 PanelTarget Overlay::computeSheetTarget(const PanelTarget& toolbar) const {
     PanelTarget p;
     p.id = kSheetId;
@@ -737,18 +778,20 @@ PanelTarget Overlay::computeSheetTarget(const PanelTarget& toolbar) const {
 
     // Work in the screens' frame, starting from where the toolbar actually is, and stack the sheet on top
     // of it. It slides up (and grows a little) as it opens.
-    const Pose toolbarLocal = compose(inverse(m_anchor), toolbar.pose);
+    const Pose toolbarLocal = compose(inverse(m_screensAnchor), toolbar.pose);
     const float distance = -toolbarLocal.position.z;
     const float ease = 1.0f - (1.0f - m_sheetAnim) * (1.0f - m_sheetAnim);
     const float scale = 0.92f + 0.08f * ease;
-    p.widthM = 0.62f * distance * scale;
-    p.heightM = p.widthM * GamesPanel::kHeight / GamesPanel::kWidth;  // both sheets share the size
+    // The sheets share the height and the pixel size; Settings is wider (its sidebar).
+    const auto [pixelsW, pixelsH] = sheetPixels(m_sheetShown);
+    p.heightM = 0.62f * distance * scale * GamesPanel::kHeight / GamesPanel::kWidth;
+    p.widthM = p.heightM * pixelsW / pixelsH;
     const float y = toolbarLocal.position.y + toolbar.heightM * 0.5f + 0.025f + p.heightM * 0.5f - (1.0f - ease) * 0.12f;
 
     Pose local;
     local.position = {toolbarLocal.position.x, y, -distance};
     local.orientation = quatFromAxisAngle({1, 0, 0}, std::atan2(y, distance));
-    p.pose = compose(m_anchor, local);
+    p.pose = compose(m_screensAnchor, local);
     return p;
 }
 
@@ -760,7 +803,7 @@ PanelTarget Overlay::computeKeyboardTarget(const PanelTarget& toolbar) const {
 
     // Below the toolbar, at the same apparent density (so keys and toolbar text match), sliding down
     // into place as it opens. Tilted to face the eyes like the other panels.
-    const Pose toolbarLocal = compose(inverse(m_anchor), toolbar.pose);
+    const Pose toolbarLocal = compose(inverse(m_screensAnchor), toolbar.pose);
     const float distance = -toolbarLocal.position.z;
     const float ease = 1.0f - (1.0f - m_keyboardAnim) * (1.0f - m_keyboardAnim);
     p.widthM = 0.35f * distance * KeyboardPanel::kWidth / 1000.0f * (0.92f + 0.08f * ease);
@@ -770,7 +813,7 @@ PanelTarget Overlay::computeKeyboardTarget(const PanelTarget& toolbar) const {
     Pose local;
     local.position = {toolbarLocal.position.x, y, -distance};
     local.orientation = quatFromAxisAngle({1, 0, 0}, std::atan2(y, distance));
-    p.pose = compose(m_anchor, local);
+    p.pose = compose(m_screensAnchor, local);
     return p;
 }
 
@@ -780,7 +823,7 @@ PanelTarget Overlay::computeNoticeTarget(const PanelTarget& toolbar) const {
     p.enabled = m_noticeOk && toolbar.enabled && m_frameNow < m_noticeUntil && !m_noticeState.title.empty();
     if (!p.enabled) return p;
     // Just above the toolbar and a little closer, so it shows over an open sheet, at the keyboard's density.
-    const Pose toolbarLocal = compose(inverse(m_anchor), toolbar.pose);
+    const Pose toolbarLocal = compose(inverse(m_screensAnchor), toolbar.pose);
     const float distance = -toolbarLocal.position.z - 0.06f;
     p.widthM = 0.35f * distance * NoticePanel::kWidth / 1000.0f;
     p.heightM = p.widthM * NoticePanel::kHeight / NoticePanel::kWidth;
@@ -788,7 +831,7 @@ PanelTarget Overlay::computeNoticeTarget(const PanelTarget& toolbar) const {
     Pose local;
     local.position = {toolbarLocal.position.x, y, -distance};
     local.orientation = quatFromAxisAngle({1, 0, 0}, std::atan2(y, distance));
-    p.pose = compose(m_anchor, local);
+    p.pose = compose(m_screensAnchor, local);
     return p;
 }
 
@@ -809,6 +852,7 @@ void Overlay::openSheet(Sheet sheet) {
                      : sheet == Sheet::Windows  ? "windows"
                                                 : "closed");
     setQualityView(QualityView::Main);  // a half-typed profile name doesn't survive closing
+    stopShortcutCapture();
     setWidgetsView(WidgetsView::Plugins);
     setWindowsView(WindowsView::List);
     m_deletePreset = -1;
@@ -839,6 +883,7 @@ void Overlay::openSheet(Sheet sheet) {
 
 void Overlay::setSettingsTab(SettingsTab tab) {
     if (tab != m_settingsTab) setQualityView(QualityView::Main);
+    if (tab != SettingsTab::Shortcuts) stopShortcutCapture();
     m_settingsTab = tab;
     switch (tab) {
         case SettingsTab::Headset:
@@ -1072,7 +1117,7 @@ void Overlay::pushLayerGroup(LayerGroup& g, const char* name, std::vector<const 
 void Overlay::pushWidgetLayers(std::vector<const pvrLayerHeader*>& layerPtrs, size_t reserved, const pvrPosef& head,
                                double now) {
     m_widgetGroup.layers.clear();
-    if (m_widgetsOk) m_widgets.layers(m_widgetGroup.layers);
+    if (m_widgetsOk && (!m_widgetsHidden || arranging())) m_widgets.layers(m_widgetGroup.layers);
     pushLayerGroup(m_widgetGroup, "widgets", layerPtrs, reserved, head, now);
 }
 
@@ -1394,7 +1439,11 @@ void Overlay::updateWindows(double now, float dt, const Pose& head, bool headVal
             f.screensDistance = std::hypot(q.pose.position.x, q.pose.position.z);
         }
     }
-    if (lo <= hi) f.screens = {lo, hi};
+    if (lo <= hi) {
+        // "Screens to you" may have turned the screens away from the recentered pose: beside where they are now.
+        const float turn = yawOf(m_anchor.orientation) - yawOf(m_screensAnchor.orientation);
+        f.screens = {lo + turn, hi + turn};
+    }
     m_windows.update(f);
 
     // Keep the list of open windows current while it's on screen.
@@ -1782,7 +1831,7 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
             const bool isSlider = SettingsPanel::isSlider(c);
             float t, u, v;
             if (isSlider && r.tracked && rayQuad(r.origin, r.dir, sheet.pose, sheet.widthM, sheet.heightM, t, u, v)) {
-                const float value = m_settingsPanel.sliderValueAt(u);
+                const float value = m_settingsPanel.sliderValueAt(u, m_settingsTab);
                 switch (c) {
                     case SettingsControl::SizeSlider: setPrimaryWidth(sliderToSize(value), now); break;
                     case SettingsControl::DistanceSlider:
@@ -1867,13 +1916,37 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
         }
         if (scroll != 0) m_windowsScroll = std::clamp(m_windowsScroll + scroll, 0.0f, WindowsPanel::maxScroll(windowsState()));
     }
-    // ...and the profile list.
+    // ...the Settings sidebar...
     const bool settingsOpen = sheet.enabled && m_sheetShown == Sheet::Settings;
+    if (settingsOpen) {
+        float scroll = 0;
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.onPanel && r.panelId == kSheetId && SettingsPanel::onSidebar(r.panelU, m_settingsTab)) {
+                const float y = input.JoyStick[h].y;
+                if (std::fabs(y) > 0.2f) scroll -= y * 1000.0f * dt;
+            }
+        }
+        if (scroll != 0) m_tabScroll = std::clamp(m_tabScroll + scroll, 0.0f, SettingsPanel::maxTabScroll());
+    }
+    // ...the Tips page...
+    if (settingsOpen && m_settingsTab == SettingsTab::Tips) {
+        float scroll = 0;
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.onPanel && r.panelId == kSheetId && !SettingsPanel::onSidebar(r.panelU, m_settingsTab)) {
+                const float y = input.JoyStick[h].y;
+                if (std::fabs(y) > 0.2f) scroll -= y * 1000.0f * dt;
+            }
+        }
+        if (scroll != 0) m_tipsScroll = std::clamp(m_tipsScroll + scroll, 0.0f, m_settingsPanel.maxTipsScroll());
+    }
+    // ...and the profile list.
     if (settingsOpen && m_settingsTab == SettingsTab::Quality && m_qualityView == QualityView::Profiles) {
         float scroll = 0;
         for (int h = 0; h < 2; ++h) {
             const HandRay& r = m_pointer.ray(h);
-            if (r.onPanel && r.panelId == kSheetId) {
+            if (r.onPanel && r.panelId == kSheetId && !SettingsPanel::onSidebar(r.panelU, m_settingsTab)) {
                 const float y = input.JoyStick[h].y;
                 if (std::fabs(y) > 0.2f) scroll -= y * 1000.0f * dt;
             }
@@ -1952,6 +2025,39 @@ void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, doub
         case SettingsControl::TabAudio: setSettingsTab(SettingsTab::Audio); break;
         case SettingsControl::TabUpdates: setSettingsTab(SettingsTab::Updates); break;
         case SettingsControl::TabTips: setSettingsTab(SettingsTab::Tips); break;
+        case SettingsControl::TabOverlay: setSettingsTab(SettingsTab::Overlay); break;
+        case SettingsControl::TabShortcuts: setSettingsTab(SettingsTab::Shortcuts); break;
+        case SettingsControl::HandsFree:
+            m_settings.handsFree = !m_settings.handsFree;
+            m_settings.save(m_settingsPath);
+            LOG("hands-free mode %s (headset buttons capacity %d)", m_settings.handsFree ? "on" : "off",
+                pvr_getIntConfig(m_session, "hmd_buttons_capacity", -1));
+            break;
+        case SettingsControl::ScreensToView:
+            m_settings.screensToView = !m_settings.screensToView;
+            m_settings.save(m_settingsPath);
+            LOG("screens to you %s", m_settings.screensToView ? "on" : "off");
+            break;
+        case SettingsControl::ShortcutField: {
+            const int row = hit.index / 2, column = hit.index % 2;
+            if (row == m_captureRow && column == m_captureColumn) {
+                stopShortcutCapture();
+            } else {
+                startShortcutCapture(row, column, now);
+            }
+            break;
+        }
+        case SettingsControl::ShortcutClear: {
+            const size_t row = static_cast<size_t>(hit.index / 2);
+            const int column = hit.index % 2;
+            if (row < kShortcutCount) {
+                LOG("shortcut: %ls cleared (%s)", shortcutLabel(static_cast<Shortcut>(row)), column == 0 ? "keyboard" : "alternative");
+                m_settings.shortcuts[row][column] = {};
+                m_settings.save(m_settingsPath);
+                updateInputWanted();
+            }
+            break;
+        }
         case SettingsControl::HeadsetMute:
             m_headsetVolume.setMuted(!m_headsetVolume.muted());
             LOG("audio: headset %s", m_headsetVolume.muted() ? "muted" : "unmuted");
@@ -2176,6 +2282,56 @@ GamesPanel::State Overlay::gamesState() const {
 SettingsPanel::State Overlay::settingsState() const {
     SettingsPanel::State s;
     s.tab = m_settingsTab;
+    s.tabScroll = m_tabScroll;
+    s.tipsScroll = m_tipsScroll;
+    s.handsFree = m_settings.handsFree;
+    s.screensToView = m_settings.screensToView;
+    if (m_settingsTab == SettingsTab::Shortcuts) {
+        std::wstring missing;
+        for (size_t i = 0; i < kShortcutCount; ++i) {
+            SettingsPanel::ShortcutRow row;
+            row.name = shortcutLabel(static_cast<Shortcut>(i));
+            for (int c = 0; c < 2; ++c) {
+                const InputCode& code = m_settings.shortcuts[i][c];
+                row.keys[c] = describeInput(code);
+                row.missing[c] = code.kind == InputCode::Kind::Joystick && !m_inputs.connected(code.instance);
+                if (row.missing[c] && missing.empty()) missing = code.deviceName;
+            }
+            s.shortcuts.push_back(std::move(row));
+        }
+        if (m_devShortcutsDemo) {
+            // For screenshots: what a set-up tab looks like, without touching the saved shortcuts.
+            const wchar_t* demo[][2] = {{L"Ctrl+Alt+O", L"MOZA R5 Base: Button 12"}, {L"F12", L"MOZA R5 Base: Button 5"},
+                                        {L"Ctrl+Alt+H", L""},
+                                        {L"", L""},
+                                        {L"", L""},
+                                        {L"Ctrl+Alt+P", L""},
+                                        {L"", L""},
+                                        {L"Ctrl+Alt+S", L"Xbox: Back"},
+                                        {L"", L""}};
+            for (size_t i = 0; i < s.shortcuts.size() && i < std::size(demo); ++i) {
+                for (int c = 0; c < 2; ++c) {
+                    s.shortcuts[i].keys[c] = demo[i][c];
+                    s.shortcuts[i].missing[c] = false;
+                }
+            }
+            missing.clear();
+        }
+        s.captureRow = m_captureRow;
+        s.captureColumn = m_captureColumn;
+        if (m_captureRow >= 0) {
+            s.shortcutNote = m_captureColumn == 0 ? L"Press the key (with Ctrl, Alt, Shift or Win if you like). Esc or a click on the field cancels."
+                                                  : L"Press a key, or a button on a wheel, button box or gamepad. Esc or a click on the field cancels.";
+        } else if (m_frameNow < m_shortcutNoteUntil) {
+            s.shortcutNote = m_shortcutNote;
+            s.shortcutNoteWarn = m_shortcutNoteWarn;
+        } else if (!missing.empty()) {
+            s.shortcutNote = missing + L" isn't plugged in: its shortcuts work again once it is.";
+            s.shortcutNoteWarn = true;
+        } else {
+            s.shortcutNote = L"Shortcuts work over games too. The game still gets the key or button, so pick one it doesn't use.";
+        }
+    }
     s.pressed = m_sheetHand >= 0 ? m_sheetPressed : SettingsHit{};
 
     const auto l = effectiveLayout();
@@ -2449,7 +2605,8 @@ void Overlay::updateIdle(double now, bool mounted) {
 // Developer commands, for testing and for taking screenshots without wearing the headset. Write one
 // command per line to %LOCALAPPDATA%\PVRBetterOverlay\command.request; the file is consumed when read.
 //   record-test             silent 5 s recording        screenshot          right-eye PNG
-//   sheet games|settings|none                           tab display|headset|quality|audio|updates|tips
+//   sheet games|settings|none                           tab display|overlay|shortcuts|headset|quality|audio|updates|tips
+//   shortcuts-demo on|off   hud-ring <inner> <outer>|off   hud-volume <0-100|mute|off>
 //   quality-view main|profiles|new   profile-name <ascii>   game-settings <tile index>
 //   theater on|off          show on|off                 passthrough         (toggle)
 //   recenter [full]         awake on|off                (awake keeps the screen from turning off)
@@ -2574,7 +2731,23 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
                        : arg == "audio"   ? SettingsTab::Audio
                        : arg == "updates" ? SettingsTab::Updates
                        : arg == "tips"    ? SettingsTab::Tips
+                       : arg == "overlay"   ? SettingsTab::Overlay
+                       : arg == "shortcuts" ? SettingsTab::Shortcuts
                                           : SettingsTab::Display);
+    } else if (cmd == "shortcuts-demo") {
+        m_devShortcutsDemo = on;
+    } else if (cmd == "hud-ring") {
+        // hud-ring <inner 0..1> <outer 0..1> | off: the hands-free rings, as if the buttons were held
+        if (arg == "off" || arg.empty()) {
+            m_devRingInner = -1;
+        } else {
+            m_devRingInner = std::clamp(static_cast<float>(std::atof(arg.c_str())), 0.0f, 1.0f);
+            const size_t second = arg.find(' ');
+            m_devRingOuter = second == std::string::npos ? 0.0f : std::clamp(static_cast<float>(std::atof(arg.c_str() + second)), 0.0f, 1.0f);
+        }
+    } else if (cmd == "hud-volume") {
+        // hud-volume <0-100|mute> | off: the volume indicator, held on
+        m_devVolume = arg == "off" || arg.empty() ? -1 : arg == "mute" ? 1000 : std::clamp(std::atoi(arg.c_str()), 0, 100);
     } else if (cmd == "quality-view") {
         setQualityView(arg == "profiles" ? QualityView::Profiles : arg == "new" ? QualityView::NewProfile : QualityView::Main);
     } else if (cmd == "profile-name") {
@@ -2600,7 +2773,7 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
         recenter(head);
         // "recenter full" also takes the head's pitch and roll, so the screens face a headset lying
         // crooked on a desk squarely (for screenshots).
-        if (arg == "full") m_anchor = fromPvr(head);
+        if (arg == "full") m_anchor = m_screensAnchor = fromPvr(head);
     } else if (cmd == "layout") {
         float width = 0, distance = 0;
         if (sscanf_s(arg.c_str(), "%f %f", &width, &distance) == 2) {
@@ -2624,6 +2797,356 @@ void Overlay::logStatusChanges(const pvrHmdStatus& s) {
             s.ServiceReady, s.HmdPresent, s.HmdMounted, s.IsVisible, s.HasInputFocus, s.DisplayLost, s.ShouldQuit);
         m_lastStatus = s;
     }
+}
+
+// ---- Shortcuts ------------------------------------------------------------------------------------------
+
+void Overlay::updateInputWanted() {
+    bool keyboard = false, devices = false;
+    for (const auto& pair : m_settings.shortcuts) {
+        for (const auto& code : pair) {
+            if (code.kind == InputCode::Kind::Key) keyboard = true;
+            if (code.kind == InputCode::Kind::Joystick || code.kind == InputCode::Kind::Gamepad) devices = true;
+        }
+    }
+    if (m_captureRow >= 0) {
+        keyboard = true;
+        if (m_captureColumn == 1) devices = true;
+    }
+    m_inputs.setWanted(keyboard, devices);
+}
+
+void Overlay::startShortcutCapture(int row, int column, double now) {
+    if (row < 0 || row >= static_cast<int>(kShortcutCount) || column < 0 || column > 1) return;
+    m_captureRow = row;
+    m_captureColumn = column;
+    m_captureUntil = now + 10.0;
+    m_shortcutNoteUntil = 0;
+    updateInputWanted();
+    m_inputs.drain();  // only what's pressed from now on
+    LOG("shortcut: waiting for %s for %ls", column == 0 ? "a key" : "a key or button", shortcutLabel(static_cast<Shortcut>(row)));
+}
+
+void Overlay::stopShortcutCapture() {
+    if (m_captureRow < 0) return;
+    m_captureRow = m_captureColumn = -1;
+    updateInputWanted();
+}
+
+bool Overlay::shortcutMatches(const InputCode& binding, const InputCode& pressed) const {
+    if (binding.empty()) return false;
+    if (binding.sameAs(pressed)) return true;
+    // Windows sometimes gives a device a new instance (another USB port): the same model still counts, as long as
+    // the device it was bound to isn't plugged in.
+    return binding.kind == InputCode::Kind::Joystick && pressed.kind == InputCode::Kind::Joystick && binding.code == pressed.code &&
+           IsEqualGUID(binding.product, pressed.product) && !m_inputs.connected(binding.instance);
+}
+
+void Overlay::updateShortcuts(const pvrPosef& head, double now) {
+    const std::vector<InputCode> pressed = m_inputs.drain();
+    if (m_captureRow >= 0 && now > m_captureUntil) {
+        LOG("shortcut: nothing pressed, stopped waiting");
+        stopShortcutCapture();
+    }
+    for (const InputCode& code : pressed) {
+        if (m_captureRow >= 0) {
+            if (code.kind == InputCode::Kind::Key && code.code == VK_ESCAPE && code.mods == 0) {
+                stopShortcutCapture();
+                continue;
+            }
+            if (m_captureColumn == 0 && code.kind != InputCode::Kind::Key) continue;  // the first column is the keyboard's
+            // One input does one thing: take it from wherever it was.
+            const size_t row = static_cast<size_t>(m_captureRow);
+            const int column = m_captureColumn;
+            std::wstring movedFrom;
+            for (size_t i = 0; i < kShortcutCount; ++i) {
+                for (int c = 0; c < 2; ++c) {
+                    if ((i == row && c == column) || !m_settings.shortcuts[i][c].sameAs(code)) continue;
+                    m_settings.shortcuts[i][c] = {};
+                    if (i != row) movedFrom = shortcutLabel(static_cast<Shortcut>(i));
+                }
+            }
+            m_settings.shortcuts[row][column] = code;
+            m_settings.save(m_settingsPath);
+            LOG("shortcut: %ls = %ls", shortcutLabel(static_cast<Shortcut>(row)), describeInput(code).c_str());
+            stopShortcutCapture();
+            if (!movedFrom.empty()) {
+                m_shortcutNote = describeInput(code) + L" was on " + movedFrom + L"; it does this now.";
+                m_shortcutNoteWarn = true;
+                m_shortcutNoteUntil = now + 6.0;
+            }
+            continue;
+        }
+        for (size_t i = 0; i < kShortcutCount; ++i) {
+            if (shortcutMatches(m_settings.shortcuts[i][0], code) || shortcutMatches(m_settings.shortcuts[i][1], code)) {
+                runShortcut(static_cast<Shortcut>(i), head);
+                break;
+            }
+        }
+    }
+}
+
+void Overlay::runShortcut(Shortcut shortcut, const pvrPosef& head) {
+    LOG("shortcut: %ls", shortcutLabel(shortcut));
+    switch (shortcut) {
+        case Shortcut::ToggleOverlay: setVisible(!m_visible, "shortcut"); break;
+        case Shortcut::Recenter:
+            // Like holding Home: in a game the overlay stays hidden.
+            recenter(head);
+            if (m_otherAppPid == 0) setVisible(true, "shortcut recenter");
+            break;
+        case Shortcut::HandsFree:
+            m_settings.handsFree = !m_settings.handsFree;
+            m_settings.save(m_settingsPath);
+            LOG("hands-free mode %s", m_settings.handsFree ? "on" : "off");
+            break;
+        case Shortcut::Widgets:
+            m_widgetsHidden = !m_widgetsHidden;
+            LOG("widgets %s", m_widgetsHidden ? "hidden" : "shown again");
+            break;
+        case Shortcut::PinnedWindows:
+            m_pinnedHidden = !m_pinnedHidden;
+            LOG("pinned windows %s", m_pinnedHidden ? "hidden" : "shown again");
+            break;
+        case Shortcut::Passthrough: togglePassthrough(); break;
+        case Shortcut::Theater: setTheater(!m_theater); break;
+        case Shortcut::Screenshot:
+            m_devQuietShot = false;
+            requestScreenshot();
+            break;
+        case Shortcut::Record: toggleRecording(); break;
+        case Shortcut::Count: break;
+    }
+}
+
+// ---- Hands-free mode ----------------------------------------------------------------------------------------
+
+namespace {
+constexpr int kVolumeButtons = 2 | 4;              // "hmd_buttons": volume up, volume down
+constexpr double kControllersIdleSeconds = 5.0;    // controllers untouched this long: the gaze points
+constexpr double kHoldRingSeconds = 0.6;           // the rings stay this long once it holds down, then step aside
+constexpr float kControllerTurnCos = 0.966f;       // a controller turned more than ~15 degrees is in use
+constexpr float kControllerMoveM = 0.08f;
+}  // namespace
+
+void Overlay::watchControllerUse(const pvrInputState& input, const pvrTrackingState& tracking, double now) {
+    for (int h = 0; h < 2; ++h) {
+        const pvrPoseStatef& pose = tracking.HandPoses[h];
+        if ((pose.StatusFlags & pvrStatus_OrientationTracked) == 0) {
+            m_handRefValid[h] = false;
+            continue;
+        }
+        bool used = input.HandButtons[h] != 0 || input.Trigger[h] > 0.3f || input.Grip[h] > 0.3f ||
+                    std::hypot(input.JoyStick[h].x, input.JoyStick[h].y) > 0.3f;
+        const Pose p = fromPvr(pose.ThePose);
+        if (!m_handRefValid[h]) {
+            m_handRef[h] = p.orientation;
+            m_handRefPos[h] = p.position;
+            m_handRefValid[h] = true;
+        } else if (dot(rotate(p.orientation, {0, 0, -1}), rotate(m_handRef[h], {0, 0, -1})) < kControllerTurnCos ||
+                   length(p.position - m_handRefPos[h]) > kControllerMoveM) {
+            // Picked up (or put down): either way someone is handling it.
+            used = true;
+            m_handRef[h] = p.orientation;
+            m_handRefPos[h] = p.position;
+        }
+        if (used) m_lastControllerUse = now;
+    }
+}
+
+void Overlay::updateHandsFree(const pvrInputState& input, const pvrTrackingState& tracking, double now) {
+    if (m_gazeTrigger == GazeTrigger::Click) m_gazeTrigger = GazeTrigger::Up;  // a click is one frame down
+    watchControllerUse(input, tracking, now);
+    if (!m_settings.handsFree) {
+        m_handsFreeButton.cancel();
+        m_gazeTrigger = GazeTrigger::Up;
+        m_gazeActive = false;
+        return;
+    }
+
+    const bool both = (m_hmdButtons & kVolumeButtons) == kVolumeButtons;
+    const bool visible = m_visible && m_anchorValid;
+    const bool wasPressed = m_handsFreeButton.pressed();
+    const HandsFreeButton::Event e = m_handsFreeButton.update(both, visible, now);
+
+    if (m_handsFreeButton.pressed() && !wasPressed) m_lastHandsFreeUse = now;  // the gaze points while they're held
+
+    switch (e) {
+        case HandsFreeButton::Event::Show:
+            m_lastHandsFreeUse = now;
+            setVisible(true, "hands-free");
+            break;
+        case HandsFreeButton::Event::Click:
+            m_lastHandsFreeUse = now;
+            m_gazeTrigger = GazeTrigger::Click;
+            break;
+        case HandsFreeButton::Event::Toggle:
+            m_lastHandsFreeUse = now;
+            setVisible(!m_visible, "hands-free");
+            break;
+        case HandsFreeButton::Event::HoldStart:
+            m_lastHandsFreeUse = now;
+            m_gazeTrigger = GazeTrigger::Held;
+            m_holdSince = now;
+            break;
+        case HandsFreeButton::Event::HoldEnd:
+            m_gazeTrigger = GazeTrigger::Up;
+            break;
+        case HandsFreeButton::Event::None: break;
+    }
+
+    const bool headTracked = (tracking.HeadPose.StatusFlags & pvrStatus_OrientationTracked) != 0;
+    const bool wasActive = m_gazeActive;
+    m_gazeActive = m_visible && m_anchorValid && headTracked &&
+                   (m_lastHandsFreeUse > m_lastControllerUse || now - m_lastControllerUse > kControllersIdleSeconds);
+    if (!m_gazeActive) m_gazeTrigger = GazeTrigger::Up;
+    if (m_gazeActive != wasActive) LOG("hands-free: %s", m_gazeActive ? "the gaze points" : "the controllers point");
+}
+
+void Overlay::applyGaze(pvrTrackingState& tracking, pvrInputState& input) const {
+    // The left hand drops out (a controller lying on the desk shouldn't point at things meanwhile); the right hand
+    // is the head, its trigger the volume buttons.
+    tracking.HandPoses[0].StatusFlags = 0;
+    tracking.HandPoses[1] = tracking.HeadPose;
+    pvrInputState gaze{};
+    gaze.TimeInSeconds = input.TimeInSeconds;
+    gaze.Trigger[1] = m_gazeTrigger == GazeTrigger::Up ? 0.0f : 1.0f;
+    input = gaze;
+}
+
+void Overlay::updateVolume(double now) {
+    // Follow the headset's audio device (it can change).
+    if (now >= m_nextVolumeWatch) {
+        m_nextVolumeWatch = now + 5.0;
+        refreshHeadsetVolume();
+    }
+    // Changed elsewhere (Windows' volume flyout, keys, an app): show it too.
+    const uint64_t changes = m_headsetVolume.externalChanges();
+    if (changes == m_volumeChanges) return;
+    m_volumeChanges = changes;
+    refreshHeadsetVolume();
+    m_volumeHud.percent = static_cast<int>(std::lround(m_headsetVolume.notifiedLevel() * 100));
+    m_volumeHud.muted = m_headsetVolume.notifiedMuted();
+    m_volumeHudUntil = now + 1.6;
+}
+
+namespace {
+constexpr double kVolumeComboWait = 0.15;   // hands-free: a press's step waits this long for the other button
+constexpr double kVolumeRepeatDelay = 0.45;  // held: steps again after this long...
+constexpr double kVolumeRepeatEvery = 0.12;  // ...and then this often
+constexpr int kVolumeStepPercent = 5;
+}  // namespace
+
+void Overlay::updateHeadsetButtons(double now) {
+    const int buttons = pvr_getIntConfig(m_session, "hmd_buttons", 0);
+    const int previous = m_hmdButtons;
+    if (buttons != previous) {
+        LOG("headset buttons 0x%x", buttons);
+        m_hmdButtons = buttons;
+    }
+    const int volume = buttons & kVolumeButtons;
+    if (volume == 0) {
+        // A tap shorter than the wait still steps.
+        if (m_volumePending != 0 && !m_volumeCombo) stepHeadsetVolume(m_volumePending, now);
+        m_volumePending = 0;
+        m_volumeCombo = false;
+        m_volumeBeforeButtons = -1;
+        return;
+    }
+    // A headset with its own volume turns it itself; the Windows device's is turned here, as Pimax's overlay does.
+    if (m_volumeInHeadset || !m_headsetVolume.valid()) return;
+    if (m_volumeBeforeButtons < 0) m_volumeBeforeButtons = m_headsetVolume.level();
+    if (volume == kVolumeButtons) {
+        m_volumePending = 0;
+        m_volumeRepeatAt = now + kVolumeRepeatDelay;
+        if (m_settings.handsFree && !m_volumeCombo) {
+            // Both together are hands-free's button, not the volume: put back what the first one changed.
+            m_volumeCombo = true;
+            if (std::fabs(m_headsetVolume.level() - m_volumeBeforeButtons) > 0.001f) m_headsetVolume.setLevel(m_volumeBeforeButtons);
+            m_volumeHudUntil = 0;
+        }
+        return;
+    }
+    if (m_volumeCombo) return;  // until both are let go
+    const int direction = (volume & 2) ? 1 : -1;
+    const int pressed = volume & ~previous;
+    if (pressed != 0) {
+        m_volumePending = direction;
+        m_volumePendingAt = now + (m_settings.handsFree ? kVolumeComboWait : 0.0);
+        m_volumeRepeatAt = now + kVolumeRepeatDelay;
+    }
+    if (m_volumePending != 0 && now >= m_volumePendingAt) {
+        stepHeadsetVolume(m_volumePending, now);
+        m_volumePending = 0;
+    } else if (m_volumePending == 0 && pressed == 0 && now >= m_volumeRepeatAt) {
+        stepHeadsetVolume(direction, now);
+        m_volumeRepeatAt = now + kVolumeRepeatEvery;
+    }
+}
+
+void Overlay::stepHeadsetVolume(int direction, double now) {
+    if (!m_headsetVolume.valid()) return;
+    // To the next multiple of the step, like Windows' volume keys.
+    const int percent = static_cast<int>(std::lround(m_headsetVolume.level() * 100));
+    int next = direction > 0 ? (percent / kVolumeStepPercent + 1) * kVolumeStepPercent
+                             : ((percent + kVolumeStepPercent - 1) / kVolumeStepPercent - 1) * kVolumeStepPercent;
+    next = std::clamp(next, 0, 100);
+    const bool unmute = direction > 0 && m_headsetVolume.muted();
+    if (next != percent) m_headsetVolume.setLevel(next / 100.0f);
+    if (unmute) m_headsetVolume.setMuted(false);
+    LOG("headset volume %d%% (volume button)", next);
+    m_volumeHud.percent = next;
+    m_volumeHud.muted = m_headsetVolume.muted();
+    m_volumeHudUntil = now + 1.6;
+}
+
+void Overlay::pushHud(std::vector<const pvrLayerHeader*>& layerPtrs, const pvrPosef& head, double now) {
+    m_hudGroup.layers.clear();
+    if (!m_hudOk) return;
+    const Pose headPose = fromPvr(head);
+    auto add = [&](pvrTextureSwapChain chain, ID3D11ShaderResourceView* srv, int w, int h, Vec3 position, float widthM) {
+        QuadLayer q;
+        q.chain = chain;
+        q.srv = srv;
+        q.width = w;
+        q.height = h;
+        q.pose.position = position;
+        q.worldPose = compose(headPose, q.pose);
+        q.widthM = widthM;
+        q.heightM = widthM * h / w;
+        q.headLocked = true;
+        m_hudGroup.layers.push_back(q);
+    };
+    // Hands-free's rings, in the middle of the view (they step aside soon after it holds down, out of the way of
+    // what's being dragged).
+    const auto stage = m_handsFreeButton.stage();
+    const bool holding = stage == HandsFreeButton::Stage::Holding;
+    if (m_devRingInner >= 0) {
+        HudPanel::Ring ring;
+        ring.inner = m_devRingInner;
+        ring.outer = m_devRingOuter;
+        ring.toggleArmed = m_devRingInner >= 1.0f;
+        ring.holding = m_devRingOuter >= 1.0f;
+        ring.overlayShown = m_visible;
+        if (m_hud.updateRing(ring)) add(m_hud.ringChain(), m_hud.ringSrv(), HudPanel::kRingSize, HudPanel::kRingSize, {0, 0, -1.0f}, 0.11f);
+    } else if (m_settings.handsFree && m_handsFreeButton.showRings(now) && (!holding || now - m_holdSince < kHoldRingSeconds)) {
+        HudPanel::Ring ring;
+        ring.inner = m_handsFreeButton.innerProgress(now);
+        ring.outer = m_handsFreeButton.outerProgress(now);
+        ring.toggleArmed = stage == HandsFreeButton::Stage::ToggleArmed || holding;
+        ring.holding = holding;
+        ring.overlayShown = m_visible;
+        if (m_hud.updateRing(ring)) add(m_hud.ringChain(), m_hud.ringSrv(), HudPanel::kRingSize, HudPanel::kRingSize, {0, 0, -1.0f}, 0.11f);
+    }
+    // The volume, low in the view.
+    if (m_devVolume >= 0) {
+        m_volumeHud = m_devVolume > 100 ? HudPanel::Volume{m_volumeHud.percent, true} : HudPanel::Volume{m_devVolume, false};
+        m_volumeHudUntil = now + 1.0;
+    }
+    if (now < m_volumeHudUntil && m_hud.updateVolume(m_volumeHud)) {
+        add(m_hud.volumeChain(), m_hud.volumeSrv(), HudPanel::kVolumeWidth, HudPanel::kVolumeHeight, {0, -0.24f, -1.1f}, 0.30f);
+    }
+    pushLayerGroup(m_hudGroup, "indicators", layerPtrs, 0, head, now);
 }
 
 void Overlay::logButtonChanges(const pvrInputState& input) {
@@ -2720,6 +3243,14 @@ int Overlay::run() {
 
         logButtonChanges(input);
         handleSystemButton(input, tracking, now);
+        if (tracking.HeadPose.StatusFlags & pvrStatus_OrientationTracked) {
+            m_lastHead = fromPvr(tracking.HeadPose.ThePose);
+            m_lastHeadValid = true;
+        }
+        updateShortcuts(tracking.HeadPose.ThePose, now);
+        updateVolume(now);
+        updateHeadsetButtons(now);
+        updateHandsFree(input, tracking, now);
         watchVisibleApp(now);
         updateGameExe();
         if ((wantComposited() ? 1 : 0) != m_publishedComposited) publishVisibility(false);
@@ -2830,7 +3361,7 @@ int Overlay::run() {
             quads.reserve(shown.size());
             for (size_t k = 0; k < shown.size() && !arrangingNow; ++k) {  // screens step aside while arranging widgets
                 const Screen& s = m_screens[shown[k]];
-                const Pose world = compose(m_anchor, placements[k].pose);
+                const Pose world = compose(m_screensAnchor, placements[k].pose);
                 targets.push_back({world, placements[k].widthM, placements[k].heightM, s.info.rect});
                 if (!s.hasImage) continue;
 
@@ -2867,22 +3398,28 @@ int Overlay::run() {
             if (m_windowsOk && !arrangingNow) m_windows.panelTargets(uiTargets);
             // A hand holding a window doesn't move the cursor, click or scroll meanwhile.
             for (int h = 0; h < 2; ++h) m_pointer.setBusy(h, m_windowsOk && m_windows.grabbing(h));
+            // Hands-free: the gaze stands in for the controllers (the head as the right hand, the volume buttons
+            // as its trigger), so everything below works with it as it does with a controller.
+            pvrTrackingState uiTracking = tracking;
+            pvrInputState uiInput = input;
+            if (m_gazeActive) applyGaze(uiTracking, uiInput);
+            m_pointer.setGazeHand(m_gazeActive ? 1 : -1);
             const auto adjust =
-                m_pointer.update(tracking, input, targets, uiTargets, dt, [this](int hand) { pulse(hand); });
+                m_pointer.update(uiTracking, uiInput, targets, uiTargets, dt, [this](int hand) { pulse(hand); });
             if (arrangingNow) {
                 const HandRay rays[2] = {m_pointer.ray(0), m_pointer.ray(1)};
-                m_widgets.handleArranging(rays, input, headPose, dt, [this](int hand) { pulse(hand); });
+                m_widgets.handleArranging(rays, uiInput, headPose, dt, [this](int hand) { pulse(hand); });
             } else {
                 if (m_windowsOk) {
                     const HandRay rays[2] = {m_pointer.ray(0), m_pointer.ray(1)};
                     const std::vector<ScreenTarget> monitorTargets(targets.begin(), targets.begin() + monitors);
-                    const auto action = m_windows.handleInput(rays, input, monitorTargets, [this](int hand) { pulse(hand); });
+                    const auto action = m_windows.handleInput(rays, uiInput, monitorTargets, [this](int hand) { pulse(hand); });
                     if (action.kind == WindowHost::Action::Kind::OpenPage) openWindowPage(action.window);
                 }
                 applyLayoutAdjust(adjust, dt, now);
             }
-            updateUi(sheet, input, tracking.HeadPose.ThePose, dt, now);
-            updateKeyboardInput(keyboard, input, now);
+            updateUi(sheet, uiInput, tracking.HeadPose.ThePose, dt, now);
+            updateKeyboardInput(keyboard, uiInput, now);
             const PanelTarget notice = computeNoticeTarget(toolbar);  // after input: it may have just been raised
 
             auto pushQuad = [&](pvrLayerQuad& quad, pvrTextureSwapChain chain, int w, int h, const PanelTarget& t) {
@@ -2920,12 +3457,15 @@ int Overlay::run() {
             m_windowGroup.layers.clear();
             if (m_windowsOk) m_windows.layers(m_windowGroup.layers);
             if (!recordMode) {
-                // + toolbar, sheet, notice, keyboard, lasers. Windows and widgets don't show together
-                // (widgets being arranged push the windows aside).
-                pushLayerGroup(m_windowGroup, "windows", layerPtrs, 5, tracking.HeadPose.ThePose, now);
-                pushWidgetLayers(layerPtrs, 5, tracking.HeadPose.ThePose, now);
+                // + toolbar, sheet, notice, keyboard, lasers, and the two indicators. Windows and widgets don't
+                // show together (widgets being arranged push the windows aside).
+                pushLayerGroup(m_windowGroup, "windows", layerPtrs, 7, tracking.HeadPose.ThePose, now);
+                pushWidgetLayers(layerPtrs, 7, tracking.HeadPose.ThePose, now);
                 if (toolbarReady) pushQuad(panelQuad, m_panel.chain(), Panel::kWidth, Panel::kHeight, toolbar);
-                if (sheetReady) pushQuad(gamesQuad, sheetChain, GamesPanel::kWidth, GamesPanel::kHeight, sheet);
+                if (sheetReady) {
+                    const auto [sheetW, sheetH] = sheetPixels(m_sheetShown);
+                    pushQuad(gamesQuad, sheetChain, sheetW, sheetH, sheet);
+                }
                 if (noticeReady) pushQuad(noticeQuad, m_notice.chain(), NoticePanel::kWidth, NoticePanel::kHeight, notice);
                 if (keyboardReady) {
                     pushQuad(keyboardQuad, m_keyboardPanel.chain(), KeyboardPanel::kWidth, KeyboardPanel::kHeight, keyboard);
@@ -2940,7 +3480,7 @@ int Overlay::run() {
                 }
                 for (const auto& w : m_windowGroup.layers) contentQuads.push_back({w.worldPose, w.widthM, w.heightM, w.srv});
                 m_widgetGroup.layers.clear();
-                if (m_widgetsOk) m_widgets.layers(m_widgetGroup.layers);
+                if (m_widgetsOk && (!m_widgetsHidden || arrangingNow)) m_widgets.layers(m_widgetGroup.layers);
                 for (const auto& w : m_widgetGroup.layers) contentQuads.push_back({w.worldPose, w.widthM, w.heightM, w.srv});
                 // Panels are closer than the screens, so drawing them last keeps the order right.
                 if (toolbarReady) contentQuads.push_back({toolbar.pose, toolbar.widthM, toolbar.heightM, m_panel.srv()});
@@ -2965,14 +3505,16 @@ int Overlay::run() {
                 m_eyeLayer.renderPrimitives(tracking.HeadPose.ThePose, now, ribbons, dots, meshes, pointerLayer)) {
                 layerPtrs.push_back(&pointerLayer.Header);
             }
+            pushHud(layerPtrs, tracking.HeadPose.ThePose, now);
         }
 
         // Screens hidden (in a game or not): pinned windows and the widgets.
         if (!(m_visible && m_anchorValid)) {
             m_windowGroup.layers.clear();
-            if (m_windowsOk) m_windows.layers(m_windowGroup.layers);
-            pushLayerGroup(m_windowGroup, "windows", layerPtrs, 1, tracking.HeadPose.ThePose, now);  // + widgets
-            pushWidgetLayers(layerPtrs, 0, tracking.HeadPose.ThePose, now);
+            if (m_windowsOk && !m_pinnedHidden) m_windows.layers(m_windowGroup.layers);
+            pushLayerGroup(m_windowGroup, "windows", layerPtrs, 3, tracking.HeadPose.ThePose, now);  // + widgets, indicators
+            pushWidgetLayers(layerPtrs, 2, tracking.HeadPose.ThePose, now);
+            pushHud(layerPtrs, tracking.HeadPose.ThePose, now);
         }
         // Controller batteries are read only while the toolbar (and its clock) can be seen.
         m_batteries.setActive(m_visible && m_panelOk);

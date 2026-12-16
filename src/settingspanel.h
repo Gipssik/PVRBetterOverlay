@@ -1,14 +1,17 @@
 #pragma once
 
-// The "Settings" sheet that slides up above the toolbar, with six tabs:
-//   Display: size and distance sliders, curved/flat, environment, recenter, room setup
-//   Headset: speaker volume, Pimax brightness and local dimming
+// The "Settings" sheet that slides up above the toolbar, with its tabs in a sidebar on the left (it scrolls
+// once they don't fit):
+//   Display:   size and distance sliders, curved/flat, environment, recenter, room setup
+//   Overlay:   hands-free mode (gaze and the headset's volume buttons), bringing the screens to you on show
+//   Shortcuts: keys, wheel and gamepad buttons for overlay actions (a keyboard key and an alternative each)
+//   Headset:   speaker volume, Pimax brightness and local dimming
 //   Quality: Pimax EVO profile (switch / save / revert / new), render quality, Quad Views, Center Rendering,
 //            Smart Smoothing; plus the profile list and the new-profile name views
-//   Audio:   Windows default output / input devices, and restoring the previous ones
-//   Updates: version, GitHub release check, update now / skip, automatic checks
-//   Tips:    how the controllers, the keyboard and the home button work
-// and one page without a tab, a game's own Pimax settings (opened from the gear on a game tile).
+//   Audio:     Windows default output / input devices, and restoring the previous ones
+//   Updates:   version, GitHub release check, update now / skip, automatic checks
+//   Tips:      how the controllers, the keyboard and the home button work
+// and one page without the sidebar, a game's own Pimax settings (opened from the gear on a game tile).
 // The overlay owns all values; this class lays out, hit tests and draws.
 
 #include <string>
@@ -26,6 +29,8 @@ enum class SettingsControl {
     TabAudio,
     TabUpdates,
     TabTips,
+    TabOverlay,
+    TabShortcuts,
     Close,
     SizeSlider,
     DistanceSlider,
@@ -74,6 +79,12 @@ enum class SettingsControl {
     UpdateSkip,
     UpdateOpenPage,
     UpdateAuto,
+    // Overlay
+    HandsFree,
+    ScreensToView,
+    // Shortcuts: index = row * 2 + column (0 keyboard, 1 alternative)
+    ShortcutField,
+    ShortcutClear,
 };
 
 struct SettingsHit {
@@ -82,13 +93,23 @@ struct SettingsHit {
     bool operator==(const SettingsHit&) const = default;
 };
 
-enum class SettingsTab { Display, Headset, Quality, Audio, Updates, Tips, Game };
+enum class SettingsTab { Display, Overlay, Shortcuts, Headset, Quality, Audio, Updates, Tips, Game };
 enum class QualityView { Main, Profiles, NewProfile };
 
 class SettingsPanel {
 public:
-    static constexpr int kWidth = 1600;
+    static constexpr int kSidebarWidth = 340;   // the tabs, on the left
+    static constexpr int kContentWidth = 1600;  // a tab's page, right of the sidebar
+    static constexpr int kWidth = kSidebarWidth + kContentWidth;
     static constexpr int kHeight = 1000;
+
+    // One row of the Shortcuts tab: the action, and what each column shows (empty = not set).
+    struct ShortcutRow {
+        std::wstring name;
+        std::wstring keys[2];
+        bool missing[2] = {};  // bound to a device that isn't plugged in
+        bool operator==(const ShortcutRow&) const = default;
+    };
 
     // A row of choices (Quad Views levels...): labels, which one is on (-1 = none), and whether it can be used.
     struct Choice {
@@ -101,6 +122,8 @@ public:
     struct State {
         SettingsTab tab = SettingsTab::Display;
         SettingsHit hover, pressed;
+        float tabScroll = 0;  // sidebar, pixels
+        float tipsScroll = 0; // Tips page, pixels
         // Display
         bool theater = false;
         float size = 0.5f;  // slider positions 0..1
@@ -178,6 +201,16 @@ public:
         bool updateBusy = false;              // checking / downloading / installing
         bool updateAuto = true;
         std::wstring updateNote;              // why updates can't install from the headset
+        // Overlay
+        bool handsFree = false;
+        bool handsFreeSupported = true;
+        std::wstring handsFreeNote;           // why it can't be used, if it can't
+        bool screensToView = false;
+        // Shortcuts
+        std::vector<ShortcutRow> shortcuts;
+        int captureRow = -1, captureColumn = -1;  // waiting for a key / button there
+        std::wstring shortcutNote;
+        bool shortcutNoteWarn = false;
         bool operator==(const State&) const = default;
     };
 
@@ -186,9 +219,14 @@ public:
 
     SettingsHit hitTest(float u, float v, const State& state) const;
     // Slider position 0..1 for a horizontal panel coordinate (all sliders share one track).
-    float sliderValueAt(float u) const;
+    float sliderValueAt(float u, SettingsTab tab) const;
     // How far the profile list scrolls (pixels).
     static float maxProfileScroll(size_t count);
+    // How far the sidebar scrolls (pixels), and whether a panel coordinate is on it.
+    static float maxTabScroll();
+    // How far the Tips page scrolls (pixels; known once it has been drawn).
+    float maxTipsScroll() const { return m_tipsMaxScroll; }
+    static bool onSidebar(float u, SettingsTab tab);
     static bool isSlider(SettingsControl control);
 
     bool update(const State& state);
@@ -198,7 +236,9 @@ public:
 
 private:
     void draw(const State& s);
-    void drawTab(const D2D1_RECT_F& r, SettingsControl control, const wchar_t* label, bool active, const State& s);
+    void drawSidebar(const State& s);
+    void drawOverlayTab(const State& s);
+    void drawShortcuts(const State& s);
     void drawSlider(float y, SettingsControl control, const wchar_t* label, float value, const std::wstring& text,
                     const State& s, bool enabled = true);
     void drawToggle(float y, SettingsControl control, const wchar_t* label, bool on, const State& s,
@@ -213,15 +253,17 @@ private:
     void drawNewProfile(const State& s);
     void drawGame(const State& s);
     void drawUpdates(const State& s);
-    void drawTips();
+    void drawTips(const State& s);
     void drawDeviceList(float x, const wchar_t* title, const std::vector<std::wstring>& names, int selected,
                         SettingsControl control, const State& s);
 
     UiSurface m_surface;
     winrt::com_ptr<IDWriteTextFormat> m_tabFormat, m_labelFormat, m_valueFormat, m_buttonFormat, m_noteFormat,
-        m_iconFormat, m_listFormat, m_titleFormat, m_paraFormat, m_headFormat, m_choiceFormat, m_fieldFormat, m_closeIconFormat;
+        m_iconFormat, m_listFormat, m_titleFormat, m_paraFormat, m_headFormat, m_choiceFormat, m_fieldFormat, m_closeIconFormat,
+        m_sideFormat, m_sideIconFormat, m_smallIconFormat, m_columnFormat;
     State m_drawn;
     bool m_hasImage = false;
+    float m_tipsMaxScroll = 0;
 };
 
 }  // namespace pd

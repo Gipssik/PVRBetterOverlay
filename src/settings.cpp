@@ -46,11 +46,32 @@ void writeString(const std::wstring& path, const wchar_t* key, const std::wstrin
     WritePrivateProfileStringW(kSection, key, v.empty() ? nullptr : v.c_str(), path.c_str());
 }
 
+// settings.ini keys of the shortcuts, in Shortcut order; the alternative adds "_alt".
+const wchar_t* kShortcutKeys[kShortcutCount] = {L"shortcut_toggle_overlay", L"shortcut_recenter",    L"shortcut_hands_free",
+                                                L"shortcut_widgets",        L"shortcut_pinned_windows", L"shortcut_passthrough",
+                                                L"shortcut_theater",        L"shortcut_screenshot",  L"shortcut_record"};
+
 const wchar_t* kRestoreKeys[2][3] = {
     {L"audio_restore_output_console", L"audio_restore_output_multimedia", L"audio_restore_output_communications"},
     {L"audio_restore_input_console", L"audio_restore_input_multimedia", L"audio_restore_input_communications"},
 };
 }  // namespace
+
+const wchar_t* shortcutLabel(Shortcut s) {
+    switch (s) {
+        case Shortcut::ToggleOverlay: return L"Show / hide overlay";
+        case Shortcut::Recenter: return L"Recenter";
+        case Shortcut::HandsFree: return L"Hands-free mode";
+        case Shortcut::Widgets: return L"Show / hide widgets";
+        case Shortcut::PinnedWindows: return L"Show / hide pinned windows";
+        case Shortcut::Passthrough: return L"Passthrough";
+        case Shortcut::Theater: return L"Theater mode";
+        case Shortcut::Screenshot: return L"Screenshot";
+        case Shortcut::Record: return L"Start / stop recording";
+        case Shortcut::Count: break;
+    }
+    return L"";
+}
 
 Settings Settings::load(const std::wstring& path) {
     // Settings written under the project's former name move to the current section.
@@ -87,6 +108,13 @@ Settings Settings::load(const std::wstring& path) {
     s.pointerSmoothing = readFloat(path, L"pointer_smoothing", s.pointerSmoothing, 0.0f, 0.95f);
     s.updateCheck = readBool(path, L"update_check", s.updateCheck);
     s.updateSkipped = readString(path, L"update_skipped");
+    for (size_t i = 0; i < kShortcutCount; ++i) {
+        s.shortcuts[i][0] = parseInput(readString(path, kShortcutKeys[i]));
+        if (s.shortcuts[i][0].kind != InputCode::Kind::Key) s.shortcuts[i][0] = {};  // the first column is the keyboard's
+        s.shortcuts[i][1] = parseInput(readString(path, (std::wstring(kShortcutKeys[i]) + L"_alt").c_str()));
+    }
+    s.handsFree = readBool(path, L"hands_free", s.handsFree);
+    s.screensToView = readBool(path, L"screens_to_view", s.screensToView);
     return s;
 }
 
@@ -112,6 +140,12 @@ void Settings::save(const std::wstring& path) const {
     writeFloat(path, L"pointer_smoothing", pointerSmoothing);
     writeBool(path, L"update_check", updateCheck);
     writeString(path, L"update_skipped", updateSkipped);
+    for (size_t i = 0; i < kShortcutCount; ++i) {
+        writeString(path, kShortcutKeys[i], serializeInput(shortcuts[i][0]));
+        writeString(path, (std::wstring(kShortcutKeys[i]) + L"_alt").c_str(), serializeInput(shortcuts[i][1]));
+    }
+    writeBool(path, L"hands_free", handsFree);
+    writeBool(path, L"screens_to_view", screensToView);
 }
 
 }  // namespace pd

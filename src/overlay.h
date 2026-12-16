@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <d3d11.h>
 
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,6 +19,9 @@
 #include "gamespanel.h"
 #include "games.h"
 #include "audio.h"
+#include "handsfree.h"
+#include "hudpanel.h"
+#include "inputwatcher.h"
 #include "idle.h"
 #include "keyboardpanel.h"
 #include "keyinjector.h"
@@ -100,6 +104,26 @@ private:
     void buildPointerVisuals(std::vector<Ribbon>& ribbons, std::vector<Dot>& dots, std::vector<MeshDraw>& meshes) const;
     void pulse(int hand);
 
+    // Shortcuts (Settings > Shortcuts): keys, wheel and gamepad buttons, read by m_inputs.
+    void updateShortcuts(const pvrPosef& head, double now);
+    void runShortcut(Shortcut shortcut, const pvrPosef& head);
+    void updateInputWanted();
+    void startShortcutCapture(int row, int column, double now);
+    void stopShortcutCapture();
+    bool shortcutMatches(const InputCode& binding, const InputCode& pressed) const;
+
+    // Hands-free mode: the gaze points, both volume buttons click / show and hide / hold down.
+    void updateHandsFree(const pvrInputState& input, const pvrTrackingState& tracking, double now);
+    void watchControllerUse(const pvrInputState& input, const pvrTrackingState& tracking, double now);
+    // Turns the controllers' input into the gaze's: the head's pose and the volume buttons as the right hand.
+    void applyGaze(pvrTrackingState& tracking, pvrInputState& input) const;
+    // Volume indicator, and putting back the volume the volume buttons changed while used as one button.
+    void updateVolume(double now);
+    // The headset's volume buttons: Pimax's own overlay turns the volume with them, so this one does too.
+    void updateHeadsetButtons(double now);
+    void stepHeadsetVolume(int direction, double now);
+    void pushHud(std::vector<const pvrLayerHeader*>& layerPtrs, const pvrPosef& head, double now);
+
     enum class Sheet { None, Games, Settings, Widgets, Windows };
 
     // Layout (normal vs theater)
@@ -115,6 +139,7 @@ private:
     // UI
     PanelTarget computePanelTarget(const std::vector<QuadPlacement>& placements, const std::vector<size_t>& shown) const;
     PanelTarget computeSheetTarget(const PanelTarget& toolbar) const;
+    static std::pair<int, int> sheetPixels(Sheet sheet);  // canvas size of a sheet
     PanelTarget computeKeyboardTarget(const PanelTarget& toolbar) const;
     PanelTarget computeNoticeTarget(const PanelTarget& toolbar) const;
     void openSheet(Sheet sheet);
@@ -204,6 +229,9 @@ private:
     bool m_devAwake = false;  // dev command: keep the screen on
     bool m_devHideControllers = false;
     bool m_devQuietShot = false;  // last screenshot came from a dev command: don't show its progress
+    bool m_devShortcutsDemo = false;            // Shortcuts tab shows sample shortcuts (not saved)
+    float m_devRingInner = -1, m_devRingOuter = 0;  // hands-free rings shown as if held (inner < 0: off)
+    int m_devVolume = -1;                        // the volume indicator shown with this percent (-1: off)
 
     // Passthrough (Pimax "VST"): shown by pi_vst.exe, switched by the runtime.
     bool m_passthroughOn = false;
@@ -236,6 +264,8 @@ private:
     SettingsPanel m_settingsPanel;
     bool m_settingsPanelOk = false;
     SettingsTab m_settingsTab = SettingsTab::Display;
+    float m_tabScroll = 0;   // Settings sidebar
+    float m_tipsScroll = 0;  // Settings > Tips
     AudioDevices m_audio;
     double m_nextAudioRefresh = 0;
     HeadsetVolume m_headsetVolume;
@@ -349,6 +379,48 @@ private:
 
     Pose m_anchor;
     bool m_anchorValid = false;
+    // Where the screens, toolbar and sheets are: the recentered pose, or where you looked when the overlay last
+    // showed with "Screens to you" on.
+    Pose m_screensAnchor;
+    Pose m_lastHead;  // head pose of the latest frame
+    bool m_lastHeadValid = false;
+
+    // Shortcuts.
+    InputWatcher m_inputs;
+    int m_captureRow = -1, m_captureColumn = -1;  // waiting for a key / button for this field
+    double m_captureUntil = 0;
+    std::wstring m_shortcutNote;
+    bool m_shortcutNoteWarn = false;
+    double m_shortcutNoteUntil = 0;
+    bool m_widgetsHidden = false;  // a shortcut hid all widgets (until it shows them again)
+    bool m_pinnedHidden = false;   // ...or the windows pinned over games
+
+    // Hands-free mode.
+    HandsFreeButton m_handsFreeButton;
+    int m_hmdButtons = 0;  // the runtime's "hmd_buttons": power 1, volume up 2, volume down 4
+    bool m_gazeActive = false;
+    enum class GazeTrigger { Up, Click, Held };
+    GazeTrigger m_gazeTrigger = GazeTrigger::Up;
+    double m_holdSince = -1;
+    double m_lastControllerUse = -1e9, m_lastHandsFreeUse = -1e9;
+    Quat m_handRef[2];
+    Vec3 m_handRefPos[2];
+    bool m_handRefValid[2] = {};
+    // The volume buttons also change the volume: what it was before they went down, to put back.
+    float m_volumeBeforeButtons = -1;  // the volume when a volume button went down (none held before); -1: none held
+    bool m_volumeInHeadset = false;    // "support_hmd_volume_adjust": the headset turns its own volume
+    bool m_volumeCombo = false;        // both held for hands-free: no volume steps until both are let go
+    int m_volumePending = 0;           // a press's first step, waiting a moment in case it's the hands-free combo
+    double m_volumePendingAt = 0, m_volumeRepeatAt = 0;
+    uint64_t m_volumeChanges = 0;     // HeadsetVolume::externalChanges() seen so far
+    double m_nextVolumeWatch = 0;
+
+    // Head-locked indicators: hands-free's rings and the volume.
+    HudPanel m_hud;
+    bool m_hudOk = false;
+    LayerGroup m_hudGroup;
+    double m_volumeHudUntil = 0;
+    HudPanel::Volume m_volumeHud;
     bool m_visible = true;  // screens, panel and lasers (home button toggles this)
 
     bool m_systemDown[2] = {};

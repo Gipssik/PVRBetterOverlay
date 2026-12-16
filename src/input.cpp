@@ -73,7 +73,7 @@ HandRay PointerInput::castRay(int hand, const pvrTrackingState& tracking, const 
     r.tracked = true;
     r.origin = toVec(state.ThePose.Position);
     r.orientation = toQuat(state.ThePose.Orientation);
-    r.dir = rotate(r.orientation * m_pitchOffset, {0, 0, -1});
+    r.dir = rotate(hand == m_gazeHand ? r.orientation : r.orientation * m_pitchOffset, {0, 0, -1});
 
     // What's drawn on top wins (the higher layer), then the nearer of the same layer.
     float bestT = 1e9f;
@@ -182,7 +182,9 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
         }
     };
 
-    if (m_ownsCursor && ray.hit && !busy) {
+    // The gaze moves the cursor only while it clicks or drags.
+    const bool cursorFollows = h != m_gazeHand || m_triggerHeld[h];
+    if (m_ownsCursor && ray.hit && !busy && cursorFollows) {
         const float jump = std::hypot(ray.pixelX - m_smoothX, ray.pixelY - m_smoothY);
         if (!m_haveSmoothed || jump > kJumpResetPixels) {
             m_smoothX = ray.pixelX;
@@ -262,6 +264,16 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
     adjust.scaleRate = std::clamp(adjust.scaleRate, -1.0f, 1.0f);
     adjust.distanceRate = std::clamp(adjust.distanceRate, -1.0f, 1.0f);
     return adjust;
+}
+
+void PointerInput::setGazeHand(int hand) {
+    if (hand == m_gazeHand) return;
+    m_gazeHand = hand;
+    if (hand >= 0 && !m_leftDown && !m_rightDown) {
+        m_activeHand = hand;
+        m_haveSmoothed = false;
+        m_haveIdleDir = false;
+    }
 }
 
 void PointerInput::releaseAll() {

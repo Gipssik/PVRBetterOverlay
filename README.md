@@ -51,6 +51,18 @@ like the original, draws it over games and sends the home button to it.
 - **Plugins**: the widgets come in plugins, each with its own page (widgets, look, presets, settings).
   Other programs can add plugins (any language; they draw into shared memory). Import them from
   Downloads, switch them on and off in the headset. See [docs/plugins.md](docs/plugins.md).
+- **Shortcuts**: a keyboard key and an alternative (a key, or a button on a wheel, button box or Xbox-style
+  controller) for showing / hiding the overlay, recentering, hands-free mode, hiding the widgets or the
+  pinned windows, passthrough, theater, screenshots and recording. They work over games too: bind your
+  wheel's button to both the game's "Center VR" and Recenter here, and the game, the widgets and the windows
+  line up together. Nothing is bound by default.
+- **Hands-free mode**: no controllers needed. Look at something and press both of the headset's volume
+  buttons to click it; hold them 1 s to show or hide the overlay, 2 s to hold down (drag a slider, move a
+  widget or a window, hold the mouse button on a screen). Progress rings in the middle of the view show
+  which one letting go does.
+- **Headset volume buttons**: they turn the headset's volume (in 5% steps, repeating while held), as in
+  Pimax's own overlay, and the volume shows for a moment, over games too. A change from Windows shows the
+  same way.
 - **Calibrate**: Pimax's room setup and quick floor calibration.
 - **Environment**: calm "above the clouds" scenery while no game is running.
 - **Screen off when idle**: the headset display turns off after Pimax's timeout (2 min by default)
@@ -65,6 +77,10 @@ like the original, draws it over games and sends the home button to it.
 | ![Settings sheet, Quality tab](docs/screenshots/quality.jpg) | ![The profile list with delete buttons](docs/screenshots/profiles.jpg) |
 | **New profile, named on the virtual keyboard** | **Headset: volume, brightness, local dimming** |
 | ![New profile name typed on the virtual keyboard, with game-name suggestions](docs/screenshots/new-profile.jpg) | ![Settings sheet, Headset tab](docs/screenshots/headset-settings.jpg) |
+| **Shortcuts: a key and a wheel, button box or gamepad button per action** | **Overlay: hands-free mode, screens to you** |
+| ![Settings sheet, Shortcuts tab: show / hide overlay on Ctrl+Alt+O and a wheel button, recenter on F12 and another wheel button](docs/screenshots/shortcuts.jpg) | ![Settings sheet, Overlay tab: hands-free mode and screens to you](docs/screenshots/overlay-settings.jpg) |
+| **Hands-free: both volume buttons held, the ring fills** | **The headset volume, shown when it changes** |
+| ![The hands-free ring in the middle of the view: the inner ring is full, the outer one fills](docs/screenshots/hands-free.jpg) | ![The volume indicator over the screens: 60%](docs/screenshots/volume.jpg) |
 | **Display settings** | **Theater mode** |
 | ![Settings sheet, Display tab](docs/screenshots/settings.jpg) | ![Theater mode: one large screen, dimmed scenery](docs/screenshots/theater.jpg) |
 | **Sim racing widgets in Le Mans Ultimate: radar, lap times, fuel, tyres, damage** | **Relative and standings by the A-pillar** |
@@ -126,10 +142,19 @@ Prefer PowerShell? `install.ps1` / `uninstall.ps1` in an administrator PowerShel
 | Grip + stick left / right | move the screens closer / farther |
 | Grip + trigger on a window on a monitor | pull it out into VR as a window of its own, held by that hand (an undocked panel comes alone) |
 | Grip + trigger on a window in VR | move it (like holding its bar) |
+| Volume up / down on the headset | headset volume, 5% a press (held: keeps going) |
+| Both volume buttons (hands-free mode) | press: click where you look; hold 1 s: show / hide the overlay (a press shows it while it's hidden); hold 2 s: hold down until let go |
+| Your shortcuts (Settings > Shortcuts) | whatever you bound them to, over games too |
 
 The hand that last pulled its trigger drives the cursor. Moving the physical mouse hands the cursor back
 to it (the laser dims); the controller takes over again when you turn it more than ~4° or click with it.
 The screens come back automatically when a game exits.
+
+In hands-free mode a dot shows where you look while the controllers lie still (for 5 s, or right away once the
+volume buttons are used); picking a controller up gives it the pointer back. The gaze moves the Windows
+cursor only while it clicks or drags, so the physical mouse keeps working meanwhile. The volume buttons still
+change the volume when pressed one at a time (a press waits 0.15 s for the other one first); pressed
+together they're one button and leave the volume alone.
 
 **Toolbar** (below the screens): **Games** · **Theater** · **Passthrough** · **Keyboard** | **Screenshot** ·
 **Record** | **Calibrate** · **Windows** · **Widgets** · **Settings**, and a clock with the controllers'
@@ -188,9 +213,15 @@ batteries under it (as Pimax Play reports them, while it runs).
   the look (theme, panel or transparent, gaze dimming), manage the plugin's presets (and the game each is
   for), its settings, and remove an imported one. Widgets show while the overlay is hidden, in a game or
   not; racing ones only while you're on track. Details in [docs/plugins.md](docs/plugins.md).
-- **Settings**:
+- **Settings** (tabs on the left):
   - *Display*: size and distance sliders (theater has its own), curved / flat, environment, recenter,
     room setup.
+  - *Overlay*: **hands-free mode**, and **Screens to you**: each time the overlay shows, the screens (with
+    the toolbar) come to where you look. That's not a recenter: widgets and windows stay where they are.
+  - *Shortcuts*: each action with a **Keyboard** column and an **Alternative** one (a key, or a wheel, button
+    box or gamepad button). Point at a field and press what it should be; the X clears it. Esc cancels. An
+    input does one thing: binding it again takes it from the action it was on. A wheel that isn't plugged in
+    keeps its shortcuts (shown dimmed) until it's back. The game in front still gets the key or button.
   - *Headset*: the headset's speaker **volume** and mute, like in Pimax's overlay (the headset's own audio
     device, whichever device is the Windows default); brightness and **local dimming** (on headsets that
     have it, with the trial status).
@@ -209,7 +240,7 @@ batteries under it (as Pimax Play reports them, while it runs).
     **Restore previous** puts it back.
   - *Updates*: the running version, update status and what's new, **Update now** / **Skip this version** /
     **Check now**, and automatic checks on or off.
-  - *Tips*: how the keyboard, controllers and home button work.
+  - *Tips*: how the keyboard, controllers, home button, shortcuts and hands-free mode work.
 
 ## Configuration
 
@@ -234,6 +265,9 @@ log is `overlay.log` in the same folder; please attach it to bug reports.
 | `audio_restore_*` | — | the Windows audio defaults to restore (only present after a change from the overlay) |
 | `update_check` | 1 | check GitHub for new releases in the background |
 | `update_skipped` | — | the release version "Skip this version" was pressed for |
+| `hands_free` | 0 | hands-free mode (gaze and the headset's volume buttons) |
+| `screens_to_view` | 0 | the screens come to where you look each time the overlay shows |
+| `shortcut_*` / `shortcut_*_alt` | — | the shortcuts (set them in Settings > Shortcuts) |
 
 The windows shown in VR (which ones, where, pinned, opacity) are in `windows.json` in the same folder.
 Widget presets, plugins and racing data (best laps, fuel per lap) are in the same folder, under
@@ -254,6 +288,10 @@ The screen-off timeout is Pimax's own setting (`screen_off_timeout_second` in
   the like; the common settings are in Settings > Headset / Quality), the gamepad-emulation mode,
   Pimax notifications, and the play-area boundary for native PVR / OpenXR apps (SteamVR games still get
   SteamVR's chaperone).
+- Keyboard shortcuts may not reach the overlay while an administrator window (or a game run as
+  administrator) is in front: Windows can keep its keys from programs with fewer rights. Wheel and gamepad
+  buttons are read from the devices themselves. `pi_overlay.exe --watch-input 30`
+  logs every key and button the Shortcuts tab would see for 30 s (in `overlay.log`), to check a wheel.
 - Controller batteries come from Pimax Play's log, so they show only while Pimax Play runs (it normally does).
 - No CPU temperature: Windows can't read it without a kernel driver, and the overlay installs none.
 
@@ -306,7 +344,7 @@ above were taken): write commands, one per line, to `%LOCALAPPDATA%\PVRBetterOve
 ```
 awake on            keep the display from turning off     controllers off    hide controllers and lasers
 recenter full       face the screens squarely             layout 1.7 1.45    primary width / distance (saved)
-sheet games         games | settings | widgets | windows | none     tab headset        display | headset | quality | audio | updates | tips
+sheet games         games | settings | widgets | windows | none     tab headset        display | overlay | shortcuts | headset | quality | audio | updates | tips
 quality-view new    main | profiles | new                 game-settings 3    a game's settings page (tile index)
 theater on          on | off                              show on            on | off
 screenshot          right-eye PNG                         record-test        silent 5 s recording
@@ -319,6 +357,8 @@ sheet windows       the Windows sheet                     windows-tab open   add
 window-add Discord  add the first window titled like it   window-page 0      a window's page (row index)
 window-pin 0 on     pin / unpin a window (row index)
 preset Default      switch the open plugin's preset       preset-new         name a new preset
+shortcuts-demo on   sample shortcuts in the tab (unsaved) hud-ring 1 0.5     hands-free rings (inner outer | off)
+hud-volume 60       the volume indicator (0-100 | mute | off)
 ```
 
 ## How it works
@@ -394,7 +434,9 @@ layers), from a mipmapped copy so big windows drawn small don't shimmer.
   (`pvrTrackedDeviceProp_Audio_PlaybackDeviceId_String`: the DisplayPort audio device, or AirLink's); the slider
   is that device's `IAudioEndpointVolume`, the same thing Windows' own volume slider changes for it. Pimax's
   overlay does the same on headsets without hardware volume (`support_hmd_volume_adjust` = 0, as on the
-  Crystal Light).
+  Crystal Light). The headset's volume buttons don't change anything by themselves there: Pimax's overlay
+  reads them (`hmd_buttons`: power 1, volume up 2, volume down 4) and turns that device's volume, so this
+  overlay does too. On a headset with its own volume (`support_hmd_volume_adjust` = 1) it leaves them alone.
 - **Headset settings** use `PiService_Get/SetIntConfig` and `PiService_Get/SetAppFloatConfig("global", …)`
   with Pimax Play's keys: `piplay_screen_brightness`, `runtime_pixels_per_display_pixel_rate` (+
   `piplay_display_quality_level` = 3, custom), `runtime_dbg_asw_enable`, `runtime_enable_foveated_rendering`.

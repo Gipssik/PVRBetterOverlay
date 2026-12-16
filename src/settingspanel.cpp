@@ -8,25 +8,60 @@
 namespace pd {
 
 namespace {
-// Layout in canvas pixels.
-constexpr float kTabTop = 28, kTabBottom = 108, kTabLeft = 40, kTabW = 215, kTabGap = 10;
-constexpr SettingsControl kTabControls[] = {SettingsControl::TabDisplay, SettingsControl::TabHeadset,
-                                            SettingsControl::TabQuality, SettingsControl::TabAudio,
-                                            SettingsControl::TabUpdates, SettingsControl::TabTips};
-constexpr const wchar_t* kTabLabels[] = {L"Display", L"Headset", L"Quality", L"Audio", L"Updates", L"Tips"};
-constexpr SettingsTab kTabTabs[] = {SettingsTab::Display, SettingsTab::Headset, SettingsTab::Quality,
-                                    SettingsTab::Audio,   SettingsTab::Updates, SettingsTab::Tips};
+// Layout in canvas pixels. A tab's page is laid out in its own coordinates (0..kContentWidth), drawn right of the
+// sidebar; a game's page has no sidebar and is centered instead.
+constexpr float kContentW = static_cast<float>(SettingsPanel::kContentWidth);
+constexpr float kSideTop = 28, kSideBottom = SettingsPanel::kHeight - 28.0f, kSideLeft = 24,
+                kSideRight = SettingsPanel::kSidebarWidth - 16.0f, kSidePitch = 92, kSideItemH = 84;
+struct TabInfo {
+    SettingsControl control;
+    SettingsTab tab;
+    const wchar_t* label;
+    const wchar_t* icon;  // Segoe Fluent Icons
+};
+constexpr TabInfo kTabs[] = {
+    {SettingsControl::TabDisplay, SettingsTab::Display, L"Display", L"\uE7F4"},        // TVMonitor
+    {SettingsControl::TabOverlay, SettingsTab::Overlay, L"Overlay", L"\uE890"},        // View
+    {SettingsControl::TabShortcuts, SettingsTab::Shortcuts, L"Shortcuts", L"\uE765"},  // KeyboardClassic
+    {SettingsControl::TabHeadset, SettingsTab::Headset, L"Headset", L"\uE7F6"},        // Headphone
+    {SettingsControl::TabQuality, SettingsTab::Quality, L"Quality", L"\uE9E9"},        // Equalizer
+    {SettingsControl::TabAudio, SettingsTab::Audio, L"Audio", L"\uE767"},              // Volume
+    {SettingsControl::TabUpdates, SettingsTab::Updates, L"Updates", L"\uE895"},        // Sync
+    {SettingsControl::TabTips, SettingsTab::Tips, L"Tips", L"\uE82F"},                 // Lightbulb
+};
+constexpr int kTabCount = static_cast<int>(std::size(kTabs));
 constexpr D2D1_RECT_F kCloseRect{1480, 28, 1560, 108};
+constexpr D2D1_RECT_F kPageTitle{60, 28, 1400, 108};
 constexpr float kLabelLeft = 60, kTrackLeft = 470, kTrackRight = 1310, kValueRight = 1540;
 constexpr float kRowH = 110;
 constexpr float kRow[] = {190, 310, 430, 550, 670};
 constexpr float kToggleW = 120, kToggleH = 64;
 constexpr float kChoiceH = 72, kChoiceGap = 8;
 
-D2D1_RECT_F tabRect(int i) {
-    const float left = kTabLeft + i * (kTabW + kTabGap);
-    return {left, kTabTop, left + kTabW, kTabBottom};
+D2D1_RECT_F tabRect(int i, float scroll) {
+    const float top = kSideTop + i * kSidePitch - scroll;
+    return {kSideLeft, top, kSideRight, top + kSideItemH};
 }
+
+// Where a tab's page starts on the canvas.
+float contentLeft(SettingsTab tab) {
+    return tab == SettingsTab::Game ? (SettingsPanel::kWidth - kContentW) / 2 : static_cast<float>(SettingsPanel::kSidebarWidth);
+}
+
+// Overlay tab rows.
+constexpr float kOvHandsFree = 200, kOvScreens = 560;
+constexpr D2D1_RECT_F kOvHandsFreeText{470, 250, 1540, 470};
+constexpr D2D1_RECT_F kOvScreensText{470, 610, 1540, 740};
+
+// Shortcuts tab: action name, then the keyboard and the alternative column.
+constexpr float kScHeaderTop = 145, kScHeaderBottom = 200, kScTop = 212, kScPitch = 76, kScRowH = 64;
+constexpr float kScNameLeft = 60, kScFieldLeft[2] = {560, 950}, kScFieldRight[2] = {930, 1540};
+constexpr D2D1_RECT_F kScNote{60, 905, 1540, 980};
+D2D1_RECT_F shortcutField(int row, int column) {
+    const float top = kScTop + row * kScPitch;
+    return {kScFieldLeft[column], top, kScFieldRight[column], top + kScRowH};
+}
+D2D1_RECT_F shortcutClear(const D2D1_RECT_F& field) { return {field.right - 62, field.top + 6, field.right - 6, field.bottom - 6}; }
 
 // Display tab buttons.
 constexpr D2D1_RECT_F kCurvedRect{470, 400, 730, 460};
@@ -167,6 +202,10 @@ bool SettingsPanel::initialize(pvrSessionHandle session, ID3D11Device* device, I
     m_paraFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     m_choiceFormat = m_surface.makeTextFormat(30, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
     m_fieldFormat = m_surface.makeTextFormat(44, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+    m_sideFormat = m_surface.makeTextFormat(36, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+    m_sideIconFormat = m_surface.makeIconFormat(36);
+    m_smallIconFormat = m_surface.makeIconFormat(26);
+    m_columnFormat = m_surface.makeTextFormat(30, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     winrt::com_ptr<IDWriteInlineObject> ellipsis;
     m_surface.dwrite()->CreateEllipsisTrimmingSign(m_listFormat.get(), ellipsis.put());
     const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
@@ -181,13 +220,19 @@ bool SettingsPanel::initialize(pvrSessionHandle session, ID3D11Device* device, I
 
 void SettingsPanel::shutdown() { m_surface.shutdown(); }
 
-float SettingsPanel::sliderValueAt(float u) const {
-    return std::clamp((u * kWidth - kTrackLeft) / (kTrackRight - kTrackLeft), 0.0f, 1.0f);
+float SettingsPanel::sliderValueAt(float u, SettingsTab tab) const {
+    return std::clamp((u * kWidth - contentLeft(tab) - kTrackLeft) / (kTrackRight - kTrackLeft), 0.0f, 1.0f);
 }
 
 float SettingsPanel::maxProfileScroll(size_t count) {
     return std::max(0.0f, count * kPlPitch - kPlBottom + kPlTop);
 }
+
+float SettingsPanel::maxTabScroll() {
+    return std::max(0.0f, (kTabCount - 1) * kSidePitch + kSideItemH - (kSideBottom - kSideTop));
+}
+
+bool SettingsPanel::onSidebar(float u, SettingsTab tab) { return tab != SettingsTab::Game && u * kWidth < kSidebarWidth; }
 
 bool SettingsPanel::isSlider(SettingsControl c) {
     return c == SettingsControl::SizeSlider || c == SettingsControl::DistanceSlider || c == SettingsControl::Brightness ||
@@ -196,14 +241,17 @@ bool SettingsPanel::isSlider(SettingsControl c) {
 }
 
 SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
-    const float x = u * kWidth, y = v * kHeight;
-    if (s.tab == SettingsTab::Game) {
-        if (inside(kGameBack, x, y)) return {SettingsControl::GameBack};
-    } else {
-        for (int i = 0; i < static_cast<int>(std::size(kTabControls)); ++i) {
-            if (inside(tabRect(i), x, y)) return {kTabControls[i]};
+    const float y = v * kHeight;
+    if (onSidebar(u, s.tab)) {
+        const float sx = u * kWidth;
+        if (y < kSideTop || y > kSideBottom) return {};
+        for (int i = 0; i < kTabCount; ++i) {
+            if (inside(tabRect(i, s.tabScroll), sx, y)) return {kTabs[i].control};
         }
+        return {};
     }
+    const float x = u * kWidth - contentLeft(s.tab);  // in the page's own coordinates
+    if (s.tab == SettingsTab::Game && inside(kGameBack, x, y)) return {SettingsControl::GameBack};
     if (inside(kCloseRect, x, y)) return {SettingsControl::Close};
     auto slider = [&](float row) {
         const D2D1_RECT_F r{kTrackLeft - 40, row - kRowH / 2, kTrackRight + 40, row + kRowH / 2};
@@ -303,22 +351,67 @@ SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
             }
             if (inside(rowRect(kUpdateAutoRow), x, y)) return {SettingsControl::UpdateAuto};
             break;
+        case SettingsTab::Overlay:
+            if (s.handsFreeSupported && inside(rowRect(kOvHandsFree), x, y)) return {SettingsControl::HandsFree};
+            if (inside(rowRect(kOvScreens), x, y)) return {SettingsControl::ScreensToView};
+            break;
+        case SettingsTab::Shortcuts:
+            for (int row = 0; row < static_cast<int>(s.shortcuts.size()); ++row) {
+                for (int column = 0; column < 2; ++column) {
+                    const D2D1_RECT_F field = shortcutField(row, column);
+                    const bool capturing = s.captureRow == row && s.captureColumn == column;
+                    if (!capturing && !s.shortcuts[row].keys[column].empty() && inside(shortcutClear(field), x, y)) {
+                        return {SettingsControl::ShortcutClear, row * 2 + column};
+                    }
+                    if (inside(field, x, y)) return {SettingsControl::ShortcutField, row * 2 + column};
+                }
+            }
+            break;
         case SettingsTab::Tips: break;
     }
     return {};
 }
 
-void SettingsPanel::drawTab(const D2D1_RECT_F& r, SettingsControl control, const wchar_t* label, bool active,
-                            const State& s) {
+void SettingsPanel::drawSidebar(const State& s) {
     auto* d2d = m_surface.d2d();
     auto* brush = m_surface.brush();
-    const bool hover = s.hover.control == control;
-    if (active || hover) {
-        brush->SetColor(active ? D2D1_COLOR_F{kAccent.r, kAccent.g, kAccent.b, 0.28f} : D2D1_COLOR_F{1, 1, 1, 0.10f});
-        d2d->FillRoundedRectangle({r, 24, 24}, brush);
+    // A lighter strip: the sheet's own rounded shape, cut off at the sidebar's edge.
+    d2d->PushAxisAlignedClip({0, 0, static_cast<float>(kSidebarWidth), static_cast<float>(kHeight)}, D2D1_ANTIALIAS_MODE_ALIASED);
+    brush->SetColor({1, 1, 1, 0.035f});
+    d2d->FillRoundedRectangle({{3, 3, static_cast<float>(kWidth) - 3, static_cast<float>(kHeight) - 3}, 37, 37}, brush);
+    d2d->PopAxisAlignedClip();
+    brush->SetColor({1, 1, 1, 0.08f});
+    d2d->FillRectangle({kSidebarWidth - 1.5f, 40, kSidebarWidth + 1.5f, kHeight - 40.0f}, brush);
+
+    d2d->PushAxisAlignedClip({0, kSideTop, static_cast<float>(kSidebarWidth), kSideBottom}, D2D1_ANTIALIAS_MODE_ALIASED);
+    for (int i = 0; i < kTabCount; ++i) {
+        const D2D1_RECT_F r = tabRect(i, s.tabScroll);
+        if (r.bottom < kSideTop || r.top > kSideBottom) continue;
+        const bool active = s.tab == kTabs[i].tab;
+        const bool hover = s.hover.control == kTabs[i].control;
+        const bool pressed = s.pressed.control == kTabs[i].control;
+        if (active || hover || pressed) {
+            D2D1_COLOR_F fill = active ? D2D1_COLOR_F{kAccent.r, kAccent.g, kAccent.b, hover ? 0.36f : 0.28f} : D2D1_COLOR_F{1, 1, 1, 0.10f};
+            if (pressed) fill = {kAccent.r, kAccent.g, kAccent.b, 0.5f};
+            brush->SetColor(fill);
+            d2d->FillRoundedRectangle({r, 22, 22}, brush);
+        }
+        brush->SetColor(active ? kText : kTextDim);
+        d2d->DrawText(kTabs[i].icon, 1, m_sideIconFormat.get(), {r.left + 14, r.top, r.left + 74, r.bottom}, brush);
+        d2d->DrawText(kTabs[i].label, static_cast<UINT32>(wcslen(kTabs[i].label)), m_sideFormat.get(),
+                      {r.left + 88, r.top, r.right - 10, r.bottom}, brush);
     }
-    brush->SetColor(active ? kText : kTextDim);
-    d2d->DrawText(label, static_cast<UINT32>(wcslen(label)), m_tabFormat.get(), r, brush);
+    d2d->PopAxisAlignedClip();
+
+    const float maxS = maxTabScroll();
+    if (maxS > 0) {
+        const float trackTop = kSideTop + 6, trackBottom = kSideBottom - 6;
+        const float viewFraction = (kSideBottom - kSideTop) / (kSideBottom - kSideTop + maxS);
+        const float thumb = std::max(60.0f, (trackBottom - trackTop) * viewFraction);
+        const float y = trackTop + (trackBottom - trackTop - thumb) * (std::clamp(s.tabScroll, 0.0f, maxS) / maxS);
+        brush->SetColor(D2D1_COLOR_F{1, 1, 1, 0.25f});
+        d2d->FillRoundedRectangle({{kSidebarWidth - 12.0f, y, kSidebarWidth - 6.0f, y + thumb}, 3, 3}, brush);
+    }
 }
 
 void SettingsPanel::drawSlider(float y, SettingsControl control, const wchar_t* label, float value,
@@ -477,13 +570,18 @@ void SettingsPanel::draw(const State& s) {
     brush->SetColor(kBorder);
     d2d->DrawRoundedRectangle({{1.5f, 1.5f, kWidth - 1.5f, kHeight - 1.5f}, 39, 39}, brush, 3);
 
+    if (s.tab != SettingsTab::Game) drawSidebar(s);
+    // The page, in its own coordinates.
+    d2d->SetTransform(D2D1::Matrix3x2F::Translation(contentLeft(s.tab), 0));
     if (s.tab == SettingsTab::Game) {
         drawButton(kGameBack, SettingsControl::GameBack, L"", L"Games", false, s);  // Back
         brush->SetColor(kText);
         d2d->DrawText(s.gameName.c_str(), static_cast<UINT32>(s.gameName.size()), m_headFormat.get(), kGameTitle, brush);
     } else {
-        for (int i = 0; i < static_cast<int>(std::size(kTabControls)); ++i) {
-            drawTab(tabRect(i), kTabControls[i], kTabLabels[i], s.tab == kTabTabs[i], s);
+        for (const auto& tab : kTabs) {
+            if (tab.tab != s.tab) continue;
+            brush->SetColor(kText);
+            d2d->DrawText(tab.label, static_cast<UINT32>(wcslen(tab.label)), m_headFormat.get(), kPageTitle, brush);
         }
     }
     {
@@ -496,7 +594,7 @@ void SettingsPanel::draw(const State& s) {
         d2d->DrawText(L"\uE711", 1, m_closeIconFormat.get(), kCloseRect, brush);  // Cancel (X)
     }
     brush->SetColor({1, 1, 1, 0.08f});
-    d2d->FillRectangle({40, 128, kWidth - 40.0f, 131}, brush);
+    d2d->FillRectangle({40, 128, kContentW - 40.0f, 131}, brush);
 
     switch (s.tab) {
         case SettingsTab::Display: {
@@ -543,9 +641,12 @@ void SettingsPanel::draw(const State& s) {
             }
             break;
         }
+        case SettingsTab::Overlay: drawOverlayTab(s); break;
+        case SettingsTab::Shortcuts: drawShortcuts(s); break;
         case SettingsTab::Updates: drawUpdates(s); break;
-        case SettingsTab::Tips: drawTips(); break;
+        case SettingsTab::Tips: drawTips(s); break;
     }
+    d2d->SetTransform(D2D1::Matrix3x2F::Identity());
 }
 
 void SettingsPanel::drawHeadset(const State& s) {
@@ -673,7 +774,7 @@ void SettingsPanel::drawProfiles(const State& s) {
         drawButton(kListNew, SettingsControl::ProfileNew, L"", L"New profile", false, s, -1, !s.profileBusy);  // Add
     }
 
-    d2d->PushAxisAlignedClip({0, kPlTop - 4, static_cast<float>(kWidth), kPlBottom}, D2D1_ANTIALIAS_MODE_ALIASED);
+    d2d->PushAxisAlignedClip({0, kPlTop - 4, kContentW, kPlBottom}, D2D1_ANTIALIAS_MODE_ALIASED);
     for (int i = 0; i < static_cast<int>(s.profileTitles.size()); ++i) {
         const D2D1_RECT_F r = profileRow(i, s.profileScroll);
         if (r.bottom < kPlTop || r.top > kPlBottom) continue;
@@ -721,7 +822,7 @@ void SettingsPanel::drawProfiles(const State& s) {
         const float thumb = std::max(60.0f, (trackBottom - trackTop) * viewFraction);
         const float y = trackTop + (trackBottom - trackTop - thumb) * (s.profileScroll / maxS);
         brush->SetColor(D2D1_COLOR_F{1, 1, 1, 0.25f});
-        d2d->FillRoundedRectangle({{kWidth - 30.0f, y, kWidth - 20.0f, y + thumb}, 5, 5}, brush);
+        d2d->FillRoundedRectangle({{kContentW - 30.0f, y, kContentW - 20.0f, y + thumb}, 5, 5}, brush);
     }
 }
 
@@ -819,6 +920,91 @@ void SettingsPanel::drawGame(const State& s) {
     drawNote(kGameNote, s.gameNote, kTextDim);
 }
 
+void SettingsPanel::drawOverlayTab(const State& s) {
+    drawToggle(kOvHandsFree, SettingsControl::HandsFree, L"Hands-free mode", s.handsFree && s.handsFreeSupported, s,
+               s.handsFreeSupported ? L"Look to point, use both volume buttons" : s.handsFreeNote.c_str(), s.handsFreeSupported);
+    drawNote(kOvHandsFreeText,
+             L"Press both volume buttons: click where you look.\n"
+             L"Hold them 1 s: show or hide the overlay. While it's hidden, a press shows it.\n"
+             L"Hold them 2 s: hold down. Drag a slider, move a widget or a window, or hold the mouse button on a screen.\n"
+             L"The controllers take over again as soon as you use them.",
+             s.handsFreeSupported ? kTextDim : kTextOff);
+    drawToggle(kOvScreens, SettingsControl::ScreensToView, L"Screens to you", s.screensToView, s,
+               L"Each time the overlay shows");
+    drawNote(kOvScreensText,
+             L"Not a recenter: only the screens and the toolbar come to where you look. Widgets and windows stay where they "
+             L"are. Recenter (or holding Home) moves everything.",
+             kTextDim);
+}
+
+void SettingsPanel::drawShortcuts(const State& s) {
+    auto* d2d = m_surface.d2d();
+    auto* brush = m_surface.brush();
+    brush->SetColor(kTextDim);
+    const D2D1_RECT_F header{0, kScHeaderTop, 0, kScHeaderBottom};
+    d2d->DrawText(L"Action", 6, m_columnFormat.get(), {kScNameLeft, header.top, kScFieldLeft[0] - 20, header.bottom}, brush);
+    d2d->DrawText(L"Keyboard", 8, m_columnFormat.get(), {kScFieldLeft[0] + 10, header.top, kScFieldRight[0], header.bottom},
+                  brush);
+    {
+        // "Alternative" with what it takes, smaller.
+        winrt::com_ptr<IDWriteTextLayout> layout;
+        const std::wstring text = L"Alternative  key, wheel or gamepad";
+        m_surface.dwrite()->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), m_columnFormat.get(),
+                                             kScFieldRight[1] - kScFieldLeft[1] - 10, header.bottom - header.top, layout.put());
+        layout->SetFontSize(24, {12, static_cast<UINT32>(text.size()) - 12});
+        layout->SetFontWeight(DWRITE_FONT_WEIGHT_NORMAL, {12, static_cast<UINT32>(text.size()) - 12});
+        d2d->DrawTextLayout({kScFieldLeft[1] + 10, header.top}, layout.get(), brush);
+    }
+
+    for (int row = 0; row < static_cast<int>(s.shortcuts.size()); ++row) {
+        const auto& r = s.shortcuts[row];
+        const D2D1_RECT_F first = shortcutField(row, 0);
+        brush->SetColor(kText);
+        d2d->DrawText(r.name.c_str(), static_cast<UINT32>(r.name.size()), m_listFormat.get(),
+                      {kScNameLeft, first.top, kScFieldLeft[0] - 20, first.bottom}, brush);
+        for (int column = 0; column < 2; ++column) {
+            const D2D1_RECT_F field = shortcutField(row, column);
+            const int index = row * 2 + column;
+            const bool capturing = s.captureRow == row && s.captureColumn == column;
+            const bool set = !r.keys[column].empty();
+            const bool hover = s.hover.control == SettingsControl::ShortcutField && s.hover.index == index;
+            const bool pressed = s.pressed.control == SettingsControl::ShortcutField && s.pressed.index == index;
+            D2D1_COLOR_F fill{1, 1, 1, hover ? 0.13f : 0.06f};
+            if (capturing) fill = {kAccent.r, kAccent.g, kAccent.b, 0.22f};
+            if (pressed) fill = {kAccent.r, kAccent.g, kAccent.b, 0.45f};
+            brush->SetColor(fill);
+            d2d->FillRoundedRectangle({field, 16, 16}, brush);
+            if (capturing) {
+                brush->SetColor(kAccent);
+                d2d->DrawRoundedRectangle({{field.left + 1.5f, field.top + 1.5f, field.right - 1.5f, field.bottom - 1.5f}, 15, 15},
+                                          brush, 3);
+            }
+            const D2D1_RECT_F text{field.left + 22, field.top, field.right - (set && !capturing ? 70 : 18), field.bottom};
+            if (capturing) {
+                const wchar_t* prompt = column == 0 ? L"Press a key…" : L"Press a key or button…";
+                brush->SetColor(kHighlight);
+                d2d->DrawText(prompt, static_cast<UINT32>(wcslen(prompt)), m_listFormat.get(), text, brush);
+            } else if (set) {
+                brush->SetColor(r.missing[column] ? kTextDim : kText);
+                d2d->DrawText(r.keys[column].c_str(), static_cast<UINT32>(r.keys[column].size()), m_listFormat.get(), text, brush);
+                const D2D1_RECT_F x = shortcutClear(field);
+                const bool xHover = s.hover.control == SettingsControl::ShortcutClear && s.hover.index == index;
+                const bool xPressed = s.pressed.control == SettingsControl::ShortcutClear && s.pressed.index == index;
+                if (xHover || xPressed) {
+                    brush->SetColor(xPressed ? D2D1_COLOR_F{kError.r, kError.g, kError.b, 0.45f} : D2D1_COLOR_F{1, 1, 1, 0.14f});
+                    d2d->FillRoundedRectangle({x, 12, 12}, brush);
+                }
+                brush->SetColor(xHover || xPressed ? kText : kTextDim);
+                d2d->DrawText(L"\uE711", 1, m_smallIconFormat.get(), x, brush);  // Cancel (X)
+            } else {
+                brush->SetColor(kTextOff);
+                d2d->DrawText(L"Not set", 7, m_listFormat.get(), text, brush);
+            }
+        }
+    }
+    drawNote(kScNote, s.shortcutNote, s.shortcutNoteWarn ? kWarn : kTextDim);
+}
+
 void SettingsPanel::drawUpdates(const State& s) {
     auto* d2d = m_surface.d2d();
     auto* brush = m_surface.brush();
@@ -868,7 +1054,7 @@ void SettingsPanel::drawUpdates(const State& s) {
                L"Looks for new releases on GitHub");
 }
 
-void SettingsPanel::drawTips() {
+void SettingsPanel::drawTips(const State& s) {
     auto* d2d = m_surface.d2d();
     auto* brush = m_surface.brush();
     struct Section {
@@ -883,6 +1069,11 @@ void SettingsPanel::drawTips() {
           L"then press Esc for Ctrl+Shift+Esc.",
           L"The globe key switches to the next input language (like Win+Space).",
           L"Latched keys let go when the keyboard closes or the overlay hides."}},
+        {L"Without controllers",
+         {L"Shortcuts: a key, or a wheel, button box or gamepad button, for showing the overlay, recentering and more. "
+          L"They work over games too.",
+          L"Hands-free mode (Overlay tab): look to point, press both volume buttons to click. Hold 1 s to show or hide "
+          L"the overlay, 2 s to drag."}},
     };
     const Section right[] = {
         {L"Controllers",
@@ -896,8 +1087,13 @@ void SettingsPanel::drawTips() {
          {L"Quality holds the Pimax EVO profile: switch, save, revert or make a new one right here.",
           L"The gear on a game in Games sets that game's own render quality, Quad Views and more."}},
     };
+    // The page scrolls under the title line once it's longer than the sheet.
+    constexpr float kTipsTop = 140, kTipsBottom = SettingsPanel::kHeight - 20.0f;
+    const float scroll = std::clamp(s.tipsScroll, 0.0f, m_tipsMaxScroll);
+    d2d->PushAxisAlignedClip({0, kTipsTop, kContentW, kTipsBottom}, D2D1_ANTIALIAS_MODE_ALIASED);
+    float bottom = 0;
     auto column = [&](const Section* sections, size_t count, float x0, float x1) {
-        float y = 150;
+        float y = 150 - scroll;
         for (size_t i = 0; i < count; ++i) {
             brush->SetColor(kHighlight);
             const auto* title = sections[i].title;
@@ -917,9 +1113,20 @@ void SettingsPanel::drawTips() {
             }
             y += 22;
         }
+        bottom = std::max(bottom, y + scroll);
     };
     column(left, std::size(left), 60, 760);
     column(right, std::size(right), 840, 1540);
+    d2d->PopAxisAlignedClip();
+    m_tipsMaxScroll = std::max(0.0f, bottom - kTipsBottom);
+    if (m_tipsMaxScroll > 0) {
+        const float trackTop = kTipsTop + 6, trackBottom = kTipsBottom - 6;
+        const float viewFraction = (kTipsBottom - kTipsTop) / (kTipsBottom - kTipsTop + m_tipsMaxScroll);
+        const float thumb = std::max(60.0f, (trackBottom - trackTop) * viewFraction);
+        const float y = trackTop + (trackBottom - trackTop - thumb) * (scroll / m_tipsMaxScroll);
+        brush->SetColor(D2D1_COLOR_F{1, 1, 1, 0.25f});
+        d2d->FillRoundedRectangle({{kContentW - 30.0f, y, kContentW - 20.0f, y + thumb}, 5, 5}, brush);
+    }
 }
 
 bool SettingsPanel::update(const State& state) {

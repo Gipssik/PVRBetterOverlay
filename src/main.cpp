@@ -65,6 +65,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (mode == L"--games") return pd::runGamesList(arg);
         if (mode == L"--quality-test") return pd::runQualityTest(arg);
         if (mode == L"--service-probe") return pd::runServiceProbe(arg);
+        if (mode == L"--watch-input") return pd::runInputWatch(argc > 2 ? arg : L"");
         if (mode == L"--extract-frames") return pd::runExtractFrames(arg, arg2);
         if (mode == L"--check-update") return pd::Updater::runCheck();
         if (mode == L"--update-now") return pd::Updater::runCheck(true);

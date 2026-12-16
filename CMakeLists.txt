@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(PVRBetterOverlay VERSION 0.6.0 LANGUAGES CXX RC)
+project(PVRBetterOverlay VERSION 0.7.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,7 +12,7 @@ set(PD_COMMON_OPTS /W4 /permissive- /EHsc /utf-8 /Zc:__cplusplus /external:W0)
 # Pure math/layout code, no Windows or PVR dependencies, so it can be unit tested.
 add_library(overlay_core STATIC src/layout.cpp src/idle.cpp src/updatecore.cpp src/keyboardlayout.cpp src/pimaxconfig.cpp
     src/fpsmeter.cpp src/windowmatch.cpp src/sim/lmuconvert.cpp src/sim/simcalc.cpp src/sim/trackers.cpp src/sim/simdemo.cpp
-    src/system/pimaxplay.cpp src/system/sysdemo.cpp)
+    src/system/pimaxplay.cpp src/system/sysdemo.cpp src/handsfree.cpp)
 target_include_directories(overlay_core PUBLIC src)
 target_compile_options(overlay_core PRIVATE ${PD_COMMON_OPTS})
 
@@ -36,6 +36,8 @@ add_executable(overlay WIN32
     src/uisurface.cpp
     src/log.cpp
     src/settings.cpp
+    src/inputcode.cpp
+    src/inputwatcher.cpp
     src/diagnostics.cpp
     src/texutil.cpp
     src/updater.cpp
@@ -53,7 +55,7 @@ add_executable(overlay WIN32
     src/windowsurface.cpp
     src/windowhost.cpp
     src/windowbar.cpp
-    src/windowspanel.cpp src/noticepanel.cpp
+    src/windowspanel.cpp src/noticepanel.cpp src/hudpanel.cpp
     src/version.rc)
 # pi_server.exe launches "<Runtime>\pi_overlay.exe" and the PVR client treats that process as the overlay,
 # so the binary has to carry that name.
@@ -64,7 +66,7 @@ target_compile_definitions(overlay PRIVATE ${PD_COMMON_DEFS} PD_VERSION="${PROJE
     PD_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} PD_VERSION_MINOR=${PROJECT_VERSION_MINOR} PD_VERSION_PATCH=${PROJECT_VERSION_PATCH})
 # C4505: PVR_API.h defines every API function as static inline.
 target_compile_options(overlay PRIVATE ${PD_COMMON_OPTS} /wd4505)
-target_link_libraries(overlay PRIVATE overlay_core d3d11 dxgi d3dcompiler d2d1 dwrite windowscodecs urlmon mfplat mfreadwrite mfuuid propsys windowsapp shell32 ole32 advapi32 winhttp bcrypt version dwmapi pdh)
+target_link_libraries(overlay PRIVATE overlay_core dinput8 dxguid xinput d3d11 dxgi d3dcompiler d2d1 dwrite windowscodecs urlmon mfplat mfreadwrite mfuuid propsys windowsapp shell32 ole32 advapi32 winhttp bcrypt version dwmapi pdh)
 
 enable_testing()
 add_executable(layout_test tests/layout_test.cpp)
@@ -87,6 +89,16 @@ add_executable(fpsmeter_test tests/fpsmeter_test.cpp)
 target_link_libraries(fpsmeter_test PRIVATE overlay_core)
 target_compile_options(fpsmeter_test PRIVATE ${PD_COMMON_OPTS})
 add_test(NAME fpsmeter_test COMMAND fpsmeter_test)
+add_executable(handsfree_test tests/handsfree_test.cpp)
+target_link_libraries(handsfree_test PRIVATE overlay_core)
+target_compile_options(handsfree_test PRIVATE ${PD_COMMON_OPTS})
+add_test(NAME handsfree_test COMMAND handsfree_test)
+add_executable(inputcode_test tests/inputcode_test.cpp src/inputcode.cpp)
+target_include_directories(inputcode_test PRIVATE src)
+target_compile_definitions(inputcode_test PRIVATE ${PD_COMMON_DEFS})
+target_compile_options(inputcode_test PRIVATE ${PD_COMMON_OPTS})
+target_link_libraries(inputcode_test PRIVATE ole32 user32)
+add_test(NAME inputcode_test COMMAND inputcode_test)
 add_executable(sim_test tests/sim_test.cpp)
 target_link_libraries(sim_test PRIVATE overlay_core)
 target_compile_options(sim_test PRIVATE ${PD_COMMON_OPTS})

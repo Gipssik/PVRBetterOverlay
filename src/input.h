@@ -93,6 +93,10 @@ public:
     // Called right before a click or scroll goes to the desktop (a monitor or a window shown in VR: ray.window),
     // to bring the right window to the front first. The cursor is put back under the laser afterwards.
     void setBeforeInputHandler(std::function<void(const HandRay&)> handler) { m_beforeInput = std::move(handler); }
+    // Hands-free mode: this hand's pose is the head's (no laser tilt) and it drives the cursor; it moves the Windows
+    // cursor only while its trigger is held (a click, a drag), so looking around leaves the mouse alone. -1 = none.
+    void setGazeHand(int hand);
+    int gazeHand() const { return m_gazeHand; }
 
 private:
     HandRay castRay(int hand, const pvrTrackingState& tracking, const std::vector<ScreenTarget>& screens,
@@ -102,6 +106,7 @@ private:
     Quat m_pitchOffset;
     float m_smoothing = 0.5f;
     int m_activeHand = 1;
+    int m_gazeHand = -1;
     HandRay m_rays[2];
     bool m_busy[2] = {};
     std::function<void(const HandRay&)> m_beforeInput;
