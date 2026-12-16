@@ -1,11 +1,18 @@
 #pragma once
 
+#include <array>
 #include <string>
 
 #include "audio.h"
+#include "inputcode.h"
 #include "layout.h"
 
 namespace pd {
+
+// What a shortcut (Settings > Shortcuts) does. The order is the order of the rows.
+enum class Shortcut { ToggleOverlay, Recenter, HandsFree, Widgets, PinnedWindows, Passthrough, Theater, Screenshot, Record, Count };
+constexpr size_t kShortcutCount = static_cast<size_t>(Shortcut::Count);
+const wchar_t* shortcutLabel(Shortcut s);
 
 // Persisted in %LOCALAPPDATA%\PVRBetterOverlay\settings.ini. Missing keys fall back to these defaults.
 struct Settings {
@@ -24,6 +31,10 @@ struct Settings {
     float pointerSmoothing = 0.5f; // 0 = raw, closer to 1 = steadier but laggier cursor
     bool updateCheck = true;       // check GitHub for new releases in the background
     std::wstring updateSkipped;    // release version the user chose to skip ("Skip this version")
+    // Shortcuts: a keyboard key and an alternative (key, wheel or gamepad button) for each; none by default.
+    std::array<std::array<InputCode, 2>, kShortcutCount> shortcuts{};
+    bool handsFree = false;        // gaze points, the headset's volume buttons click (Settings > Overlay)
+    bool screensToView = false;    // each time the overlay shows, the screens come to where you look
 
     static Settings load(const std::wstring& path);
     void save(const std::wstring& path) const;

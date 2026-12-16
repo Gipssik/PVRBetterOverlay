@@ -45,5 +45,8 @@ int runProbe();
 int runSystemTest();
 // Read-only dump of Pimax service settings and profiles.
 int runServiceProbe(const std::wstring& outFile);
+// Logs every shortcut press (keys, wheel / joystick and Xbox controller buttons) for a while, as the Shortcuts tab
+// would see them.
+int runInputWatch(const std::wstring& seconds);
 
 }  // namespace pd

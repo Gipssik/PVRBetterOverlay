@@ -33,6 +33,8 @@
 #include "widgets/widgethost.h"
 #include "widgets/widgetspanel.h"
 #include "noticepanel.h"
+#include "hudpanel.h"
+#include "inputwatcher.h"
 #include "windowbar.h"
 #include "windowlist.h"
 #include "windowspanel.h"
@@ -475,8 +477,24 @@ int runPanelPreview(const std::wstring& outDir) {
     ss.updateLine = L"Version 0.3.0 is available";
     ss.notesTitle = L"What's new in 0.3.0";
     ss.updateNotes = {L"What's Changed", L"• Virtual keyboard with latching keys", L"• Updates from GitHub"};
+    ss.handsFree = true;
+    ss.screensToView = false;
+    ss.shortcuts = {{L"Show / hide overlay", {L"Ctrl+Alt+F9", L"Fanatec CSL DD: Button 12"}, {false, false}},
+                    {L"Recenter", {L"F10", L"Fanatec CSL DD: Button 7"}, {false, true}},
+                    {L"Hands-free mode", {L"", L""}, {}},
+                    {L"Show / hide widgets", {L"Ctrl+Shift+W", L"Xbox: Y"}, {}},
+                    {L"Show / hide pinned windows", {L"", L""}, {}},
+                    {L"Passthrough", {L"F11", L""}, {}},
+                    {L"Theater mode", {L"", L""}, {}},
+                    {L"Screenshot", {L"Print Screen", L""}, {}},
+                    {L"Start / stop recording", {L"", L"Heusinkveld Ultimate+: Button 3"}, {}}};
+    ss.captureRow = 2;
+    ss.captureColumn = 1;
+    ss.shortcutNote = L"Fanatec CSL DD isn't plugged in. Shortcuts work over games too; the game still gets the key.";
+    ss.shortcutNoteWarn = true;
     const std::pair<const wchar_t*, SettingsTab> tabs[] = {
-        {L"settings_display", SettingsTab::Display}, {L"settings_headset", SettingsTab::Headset},
+        {L"settings_display", SettingsTab::Display}, {L"settings_overlay", SettingsTab::Overlay},
+        {L"settings_shortcuts", SettingsTab::Shortcuts}, {L"settings_headset", SettingsTab::Headset},
         {L"settings_quality", SettingsTab::Quality}, {L"settings_audio", SettingsTab::Audio},
         {L"settings_updates", SettingsTab::Updates}, {L"settings_tips", SettingsTab::Tips},
         {L"settings_game", SettingsTab::Game}};
@@ -490,6 +508,10 @@ int runPanelPreview(const std::wstring& outDir) {
         saveTextureBmp(device.get(), ctx.get(), settings.drawPreview(ss), {SettingsPanel::kWidth, SettingsPanel::kHeight},
                        outDir + L"\\" + name + L".bmp");
     };
+    ss.tab = SettingsTab::Tips;
+    ss.tipsScroll = 10000;  // to the end
+    saveSettings(L"settings_tips_scrolled");
+    ss.tipsScroll = 0;
     ss.tab = SettingsTab::Quality;
     ss.profileModified = true;
     ss.quad = choice(pimax::quadViewsOptions(), 1, true);
@@ -714,6 +736,20 @@ int runPanelPreview(const std::wstring& outDir) {
     wn.opacity = 1;
     saveTextureBmp(device.get(), ctx.get(), windowsPanel.drawPreview(wn), {WindowsPanel::kWidth, WindowsPanel::kHeight},
                    outDir + L"\\windows_page.bmp");
+    // Hands-free progress rings and the volume indicator.
+    HudPanel hud;
+    if (!hud.initialize(nullptr, device.get(), ctx.get())) return 1;
+    const std::pair<const wchar_t*, HudPanel::Ring> rings[] = {{L"hud_ring_pressing", {0.6f, 0, false, false, true}},
+                                                               {L"hud_ring_toggle", {1, 0.45f, true, false, true}},
+                                                               {L"hud_ring_hold", {1, 1, true, true, true}}};
+    for (const auto& [name, ring] : rings) {
+        saveTextureBmp(device.get(), ctx.get(), hud.drawRingPreview(ring), {HudPanel::kRingSize, HudPanel::kRingSize},
+                       outDir + L"\\" + name + L".bmp");
+    }
+    saveTextureBmp(device.get(), ctx.get(), hud.drawVolumePreview({42, false}), {HudPanel::kVolumeWidth, HudPanel::kVolumeHeight},
+                   outDir + L"\\hud_volume.bmp");
+    saveTextureBmp(device.get(), ctx.get(), hud.drawVolumePreview({42, true}), {HudPanel::kVolumeWidth, HudPanel::kVolumeHeight},
+                   outDir + L"\\hud_volume_muted.bmp");
     WindowBar bar;
     if (!bar.initialize(nullptr, device.get(), ctx.get())) return 1;
     WindowBar::State bs;
@@ -1144,6 +1180,28 @@ int runServiceProbe(const std::wstring& outFile) {
         fprintf(f, "no profile API\n");
     }
     fclose(f);
+    return 0;
+}
+
+int runInputWatch(const std::wstring& seconds) {
+    int duration = _wtoi(seconds.c_str());
+    if (duration <= 0) duration = 20;
+    InputWatcher watcher;
+    watcher.start();
+    watcher.setWanted(true, true);
+    LOG("watch-input: press keys and buttons for %d s", duration);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(duration);
+    while (std::chrono::steady_clock::now() < end) {
+        for (const InputCode& code : watcher.drain()) {
+            const std::wstring text = serializeInput(code);
+            const bool roundTrip = parseInput(text) == code;
+            LOG("watch-input: %ls  [%ls]%s", describeInput(code).c_str(), text.c_str(), roundTrip ? "" : "  (doesn't read back!)");
+            std::wprintf(L"%ls  [%ls]\n", describeInput(code).c_str(), text.c_str());
+            std::fflush(stdout);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    watcher.stop();
     return 0;
 }
 
