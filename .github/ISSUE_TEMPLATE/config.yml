@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/Gipssik/PVRBetterOverlay/discussions
+    about: How to set something up, whether something is possible, ideas still taking shape.
+  - name: Report a vulnerability
+    url: https://github.com/Gipssik/PVRBetterOverlay/security/advisories/new
+    about: Security problems go here, privately, not in a public issue.

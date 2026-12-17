@@ -1,0 +1,8 @@
+# With one maintainer this only marks ownership. Once there are more, turning on "require review from Code
+# Owners" in the main ruleset makes the release chain (workflows, install scripts, updater) always go past
+# the owner.
+*                      @Gipssik
+/.github/              @Gipssik
+/scripts/              @Gipssik
+/src/updater*          @Gipssik
+/src/updatecore*       @Gipssik
