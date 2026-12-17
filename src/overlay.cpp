@@ -23,9 +23,11 @@ constexpr double kLongPressSeconds = 0.7;  // hold home = recenter (like Pimax);
 constexpr double kTopologyCheckSeconds = 2.0;
 constexpr double kVisibleAppCheckSeconds = 0.5;
 constexpr double kSettingsSaveDelay = 1.0;
+constexpr double kVolumeHudSeconds = 3.0;  // the volume meter stays this long after the last change
 constexpr int kInitRetrySeconds = 120;
 constexpr float kEyeLayerDensity = 0.6f;
 constexpr float kEnvLayerDensity = 0.5f;
+constexpr float kPictureLayerDensity = 0.8f;
 constexpr float kContentLayerDensity = 1.0f;  // screens carry text: full resolution while recording
 constexpr float kMaxWidthPerDistance = 2.4f;  // keeps the primary screen under ~140 degrees wide
 constexpr float kMinPrimaryWidthM = 0.4f;
@@ -72,6 +74,7 @@ Overlay::~Overlay() {
     if (m_roomSetupProcess) CloseHandle(m_roomSetupProcess);
     m_eyeLayer.shutdown();
     m_envLayer.shutdown();
+    m_pictureLayer.shutdown();
     m_contentLayer.shutdown();
     m_panel.shutdown();
     m_gamesPanel.shutdown();
@@ -128,6 +131,8 @@ bool Overlay::initialize() {
     m_inputs.start();
     updateInputWanted();
 
+    LOG("tracking: enable_lighthouse_tracking=%d", pvr_getIntConfig(m_session, "enable_lighthouse_tracking", -1));
+
     // The runtime doesn't report display_blank back (reads -1), so after a restart while the screen was
     // off (deploy, crash) nothing would ever switch it on again. Start from a known state: on. The idle
     // timer turns it off again if the headset isn't moving.
@@ -138,10 +143,18 @@ bool Overlay::initialize() {
     // Lasers are thin and soft-edged, so a reduced eye-buffer resolution is plenty.
     m_eyeLayerOk = m_eyeLayer.initialize(m_env, m_session, m_device.get(), m_context.get(), kEyeLayerDensity, "pointer");
     if (!m_eyeLayerOk) LOG("pointer layer unavailable; continuing without lasers");
-    for (int h = 0; h < 2; ++h) m_controllers[h] = loadControllerModel(m_device.get(), m_context.get(), h);
+    const ControllerKind forced = controllerKindFromSetting(winrt::to_string(m_settings.controllerType));
+    for (int h = 0; h < 2; ++h) {
+        setControllerKind(h, forced);
+        // The Crystal model until the runtime says what the hand holds.
+        if (forced == ControllerKind::Unknown) {
+            m_controllers[h] = loadControllerModel(m_device.get(), m_context.get(), ControllerKind::Unknown, h);
+        }
+    }
     // The environment is smooth gradients, so it can be rendered at an even lower density.
     m_envLayerOk = m_envLayer.initialize(m_env, m_session, m_device.get(), m_context.get(), kEnvLayerDensity, "environment");
     if (!m_envLayerOk) LOG("environment layer unavailable; Pimax's background will show instead");
+    if (wantPicture()) m_background.load(m_settings.background);
     try {
         m_panelOk = m_panel.initialize(m_session, m_device.get(), m_context.get());
         m_gamesPanelOk = m_gamesPanel.initialize(m_session, m_device.get(), m_context.get());
@@ -327,6 +340,7 @@ void Overlay::recenter(const pvrPosef& head) {
     m_anchor.position = h.position;
     m_anchorValid = true;
     m_screensAnchor = m_anchor;
+    m_anchorHadPosition = m_headPositionTracked;
     LOG("recentered at (%.2f, %.2f, %.2f) yaw %.1f deg", h.position.x, h.position.y, h.position.z,
         yawOf(h.orientation) * 180.0f / kPi);
 }
@@ -350,6 +364,25 @@ void Overlay::setVisible(bool visible, const char* reason) {
 }
 
 // The environment steps aside for passthrough so the camera view shows behind the screens.
+void Overlay::showPicture(bool on) {
+    m_settings.backgroundOn = on;
+    m_settings.environment = true;  // picking a background means wanting to see it
+    if (!on) m_background.unload();
+    else if (!m_settings.background.empty()) m_background.load(m_settings.background);
+}
+
+// The toolbar's clock: as set, else as Windows shows the time.
+bool Overlay::clock12() const {
+    if (m_settings.clock == L"12") return true;
+    if (m_settings.clock == L"24") return false;
+    static const bool windows12 = [] {
+        wchar_t format[80] = {};  // "h:mm tt" or "HH:mm"
+        GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SSHORTTIME, format, 80);
+        return wcschr(format, L'h') != nullptr && wcschr(format, L'H') == nullptr;
+    }();
+    return windows12;
+}
+
 bool Overlay::wantEnvironment() const {
     return m_settings.environment && m_envLayerOk && m_otherAppPid == 0 && !m_passthroughOn;
 }
@@ -433,7 +466,7 @@ void Overlay::updateSystem(double now) {
     if (!m_widgetsOk) return;
     const bool awake = !m_idle.screenOff();
     auto shown = [&](const char* id) { return awake && m_widgets.systemWidgetEnabled(id); };
-    const bool hardware = shown("gpu") || shown("cpu") || shown("memory") || shown("summary");
+    const bool hardware = shown("gpu") || shown("cpu") || shown("power") || shown("memory") || shown("summary");
     const bool headset = shown("headset");
     const bool frames = hardware || headset || shown("fps") || shown("frametime") || shown("stability");
     m_system.setHardwareActive(hardware);
@@ -608,7 +641,7 @@ void Overlay::buildPointerVisuals(std::vector<Ribbon>& ribbons, std::vector<Dot>
         }
 
         // The real controller model (from Pimax's SteamVR driver), placed like OpenXR games place it.
-        const Pose hand{r.orientation, r.origin};
+        const Pose& hand = r.hand;
         const ControllerModel& model = m_controllers[h];
         if (model.mesh.valid()) meshes.push_back({&model.mesh, compose(hand, model.handToModel)});
 
@@ -2176,6 +2209,23 @@ void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, doub
             m_settings.environment = !m_settings.environment;
             m_settingsDirtyAt = now;
             break;
+        case SettingsControl::BackgroundScenery:
+            showPicture(false);
+            m_settingsDirtyAt = now;
+            break;
+        case SettingsControl::BackgroundPicture:
+            if (m_settings.background.empty()) {
+                m_background.choose();
+            } else if (!m_background.srv() || !m_settings.environment) {
+                showPicture(true);
+                m_settingsDirtyAt = now;
+            }
+            break;
+        case SettingsControl::BackgroundChoose: m_background.choose(); break;
+        case SettingsControl::Clock12:
+            m_settings.clock = clock12() ? L"24" : L"12";
+            m_settingsDirtyAt = now;
+            break;
         case SettingsControl::Recenter: recenter(head); break;
         case SettingsControl::RoomSetup:
             openSheet(Sheet::None);
@@ -2255,7 +2305,12 @@ Panel::State Overlay::panelState() const {
     SYSTEMTIME t;
     GetLocalTime(&t);
     wchar_t clock[8];
-    swprintf(clock, 8, L"%02d:%02d", t.wHour, t.wMinute);
+    if (clock12()) {
+        swprintf(clock, 8, L"%d:%02d", t.wHour % 12 == 0 ? 12 : t.wHour % 12, t.wMinute);
+        s.clockSuffix = t.wHour < 12 ? L"AM" : L"PM";
+    } else {
+        swprintf(clock, 8, L"%02d:%02d", t.wHour, t.wMinute);
+    }
     s.clock = clock;
     const sys::ControllerBatteries b = m_batteries.latest();
     for (int h = 0; h < 2; ++h) s.battery[h] = b.found && b.hands[h].connected ? b.hands[h].percent : -1;
@@ -2281,6 +2336,7 @@ GamesPanel::State Overlay::gamesState() const {
 
 SettingsPanel::State Overlay::settingsState() const {
     SettingsPanel::State s;
+    s.viveControllers = m_controllerKind[0] == ControllerKind::Vive || m_controllerKind[1] == ControllerKind::Vive;
     s.tab = m_settingsTab;
     s.tabScroll = m_tabScroll;
     s.tipsScroll = m_tipsScroll;
@@ -2346,6 +2402,13 @@ SettingsPanel::State Overlay::settingsState() const {
     s.distanceText = text;
     s.curved = m_settings.layout.curved;
     s.environment = m_settings.environment;
+    s.pictureOn = wantPicture();
+    s.choosingPicture = m_background.choosing();
+    s.pictureError = !s.choosingPicture && !m_background.message().empty();
+    s.pictureNote = s.choosingPicture ? L"Pick a file in the window that opened on your main monitor."
+                    : s.pictureError  ? m_background.message()
+                                      : L"Any photo works. A 360° panorama (twice as wide as high) surrounds you.";
+    s.clock12 = clock12();
 
     // Pimax settings
     const QualityState q = m_quality.state();
@@ -2563,6 +2626,10 @@ void Overlay::updateIdle(double now, bool mounted) {
     pvrInputState input{};
     const bool haveTracking = pvr_getTrackingState(m_session, now, &tracking) == pvr_success;
     const bool haveInput = pvr_getInputState(m_session, &input) == pvr_success;
+    for (int h = 0; h < 2; ++h) {
+        ControllerAdapter once;  // a sample of its own: the frame loop's adapters keep their state
+        adaptInput(once, m_controllerKind[h], h, input);
+    }
 
     IdleSample s;
     s.now = now;
@@ -3027,7 +3094,7 @@ void Overlay::updateVolume(double now) {
     refreshHeadsetVolume();
     m_volumeHud.percent = static_cast<int>(std::lround(m_headsetVolume.notifiedLevel() * 100));
     m_volumeHud.muted = m_headsetVolume.notifiedMuted();
-    m_volumeHudUntil = now + 1.6;
+    m_volumeHudUntil = now + kVolumeHudSeconds;
 }
 
 namespace {
@@ -3097,7 +3164,7 @@ void Overlay::stepHeadsetVolume(int direction, double now) {
     LOG("headset volume %d%% (volume button)", next);
     m_volumeHud.percent = next;
     m_volumeHud.muted = m_headsetVolume.muted();
-    m_volumeHudUntil = now + 1.6;
+    m_volumeHudUntil = now + kVolumeHudSeconds;
 }
 
 void Overlay::pushHud(std::vector<const pvrLayerHeader*>& layerPtrs, const pvrPosef& head, double now) {
@@ -3155,6 +3222,63 @@ void Overlay::logButtonChanges(const pvrInputState& input) {
         LOG("buttons L=0x%04x R=0x%04x", input.HandButtons[0], input.HandButtons[1]);
         m_lastButtons[0] = input.HandButtons[0];
         m_lastButtons[1] = input.HandButtons[1];
+    }
+}
+
+void Overlay::readInput(pvrInputState& input) {
+    pvr_getInputState(m_session, &input);
+    logButtonChanges(input);  // as the runtime delivers them
+    for (int h = 0; h < 2; ++h) {
+        const ControllerKind kind = m_controllerKind[h];
+        const bool trigger = input.Trigger[h] > 0.75f;
+        const bool log = trigger && !m_rawTriggerDown[h] && kind != ControllerKind::Crystal;
+        m_rawTriggerDown[h] = trigger;
+        const float grip = input.Grip[h];
+        adaptInput(m_controllerAdapter[h], kind, h, input);
+        if (log) {
+            LOG("controller %d (%s) trigger: raw grip %.2f force %.2f -> grip %.2f", h, controllerKindName(kind), grip,
+                input.GripForce[h], input.Grip[h]);
+        }
+    }
+}
+
+void Overlay::setControllerKind(int hand, ControllerKind kind) {
+    if (kind == m_controllerKind[hand]) return;
+    const auto crystalModel = [](ControllerKind k) { return k == ControllerKind::Unknown || k == ControllerKind::Crystal; };
+    const bool sameModel = crystalModel(kind) && crystalModel(m_controllerKind[hand]) && m_controllers[hand].mesh.valid();
+    m_controllerKind[hand] = kind;
+    m_pointer.setController(hand, kind);
+    if (sameModel) return;
+    m_controllers[hand] = loadControllerModel(m_device.get(), m_context.get(), kind, hand);
+}
+
+// Asks the runtime what a hand holds when it starts being tracked: never every frame, since some controller
+// queries stall tracking (see system/pimaxplay.h). An unknown answer keeps the behavior for Crystal controllers.
+void Overlay::updateControllerKinds(const pvrTrackingState& tracking, double now) {
+    constexpr double kGoneSeconds = 5;   // untracked this long: another controller may come back
+    constexpr double kRetrySeconds = 2;  // the type can be empty for a moment after connecting
+    constexpr int kMaxAsks = 5;
+    if (controllerKindFromSetting(winrt::to_string(m_settings.controllerType)) != ControllerKind::Unknown) return;
+    for (int h = 0; h < 2; ++h) {
+        if ((tracking.HandPoses[h].StatusFlags & pvrStatus_OrientationTracked) == 0) continue;
+        if (m_controllerSeenAt[h] >= 0 && now - m_controllerSeenAt[h] > kGoneSeconds) {
+            m_controllerAsked[h] = false;
+            m_controllerAsks[h] = 0;
+        }
+        m_controllerSeenAt[h] = now;
+        if (m_controllerAsked[h] || now < m_nextControllerAsk[h]) continue;
+
+        char type[128] = {};
+        const double start = pvr_getTimeSeconds(m_env);
+        pvr_getTrackedDeviceStringProperty(m_session, h == 0 ? pvrTrackedDevice_LeftController : pvrTrackedDevice_RightController,
+                                           pvrTrackedDeviceProp_ControllerType_String, type, sizeof type);
+        type[sizeof type - 1] = 0;
+        m_nextControllerAsk[h] = now + kRetrySeconds;
+        m_controllerAsked[h] = type[0] != 0 || ++m_controllerAsks[h] >= kMaxAsks;
+        const ControllerKind kind = controllerKindFromType(type);
+        LOG("controller %d: type '%s' -> %s (%.1f ms)", h, type, controllerKindName(kind),
+            (pvr_getTimeSeconds(m_env) - start) * 1000);
+        if (type[0] != 0) setControllerKind(h, kind);
     }
 }
 
@@ -3239,9 +3363,9 @@ int Overlay::run() {
         pvrTrackingState tracking{};
         pvr_getTrackingState(m_session, displayTime, &tracking);
         pvrInputState input{};
-        pvr_getInputState(m_session, &input);
-
-        logButtonChanges(input);
+        m_headPositionTracked = (tracking.HeadPose.StatusFlags & pvrStatus_PositionTracked) != 0;
+        updateControllerKinds(tracking, now);
+        readInput(input);
         handleSystemButton(input, tracking, now);
         if (tracking.HeadPose.StatusFlags & pvrStatus_OrientationTracked) {
             m_lastHead = fromPvr(tracking.HeadPose.ThePose);
@@ -3257,6 +3381,11 @@ int Overlay::run() {
         if ((!m_anchorValid || m_needsMountRecenter) && (tracking.HeadPose.StatusFlags & pvrStatus_OrientationTracked)) {
             recenter(tracking.HeadPose.ThePose);
             m_needsMountRecenter = false;
+        } else if (m_anchorValid && !m_anchorHadPosition && m_headPositionTracked) {
+            // Centered before the position was known: base stations take a moment to find the headset, and the
+            // head then jumps to its real place in the room. Follow it once.
+            LOG("head position tracked now");
+            recenter(tracking.HeadPose.ThePose);
         }
 
         for (auto& s : m_screens) s.capture->poll();
@@ -3268,6 +3397,18 @@ int Overlay::run() {
         static const pvrLayerVST kPassthroughLayer{{pvrLayerType_VST, 0}};
         if (wantPassthroughLayer()) layerPtrs.push_back(&kPassthroughLayer.Header);
 
+        if (std::wstring picture; m_background.poll(m_device.get(), m_context.get(), picture)) {
+            // Only ever a copy of ours (background.<ext>), and not the one just written.
+            if (_wcsicmp(picture.c_str(), m_settings.background.c_str()) != 0 &&
+                _wcsnicmp(m_settings.background.c_str(), L"background.", 11) == 0 &&
+                m_settings.background.find_first_of(L"\\/") == std::wstring::npos) {
+                DeleteFileW((appDataDir() + L"\\" + m_settings.background).c_str());
+            }
+            m_settings.background = picture;
+            showPicture(true);
+            m_settingsDirtyAt = now;
+        }
+
         // Environment next (behind everything else): whenever no game is in front, even with the screens hidden.
         const bool wantEnv = m_anchorValid && wantEnvironment();
         if (wantEnv != envShown) {
@@ -3276,8 +3417,19 @@ int Overlay::run() {
         }
         if (wantEnv) {
             // Theater dims the scenery so the screen stands out.
-            const EnvironmentParams env{m_anchor, static_cast<float>(std::fmod(now, 3600.0)), m_theater ? 0.35f : 1.0f};
-            if (m_envLayer.renderEnvironment(tracking.HeadPose.ThePose, now, env, envLayer)) {
+            EnvironmentParams env{m_anchor, static_cast<float>(std::fmod(now, 3600.0)), m_theater ? 0.35f : 1.0f};
+            if (wantPicture() && m_background.srv()) {
+                env.picture = m_background.srv();
+                env.pictureWidth = m_background.width();
+                env.pictureHeight = m_background.height();
+                if (!m_pictureLayerTried) {
+                    m_pictureLayerTried = true;
+                    m_pictureLayerOk = m_pictureLayer.initialize(m_env, m_session, m_device.get(), m_context.get(),
+                                                                 kPictureLayerDensity, "picture");
+                }
+            }
+            EyeLayer& envSource = env.picture && m_pictureLayerOk ? m_pictureLayer : m_envLayer;
+            if (envSource.renderEnvironment(tracking.HeadPose.ThePose, now, env, envLayer)) {
                 layerPtrs.push_back(&envLayer.Header);
             }
         }

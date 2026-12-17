@@ -1,12 +1,13 @@
 #pragma once
 
 // PC hardware for the System widgets, sampled once a second on a thread of its own while a widget needs it:
-//   CPU      load per logical processor and effective clock (Windows performance counters, like Task Manager)
+//   CPU      load per logical processor, effective clock and (Windows 11) package power, all from Windows
+//            performance counters, like Task Manager. Temperature, and power where Windows has none, from a
+//            monitoring program if one is running (see cpusensors.h).
 //   memory   RAM in use, and the game's private memory
 //   GPU      the headset's GPU. NVIDIA: NVML (nvml.dll, part of the driver) for load, VRAM, temperature, clock,
 //            power and fan. Others: VRAM from the performance counters; load from pi_server (set by the overlay).
-// Nothing here needs administrator rights. CPU temperature isn't shown: Windows has no way to read it without
-// a kernel driver.
+// Nothing here needs administrator rights.
 
 #include <windows.h>
 

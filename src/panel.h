@@ -37,7 +37,7 @@ public:
         RecordUiState record = RecordUiState::Idle;
         int recordSeconds = 0;
         ShotUiState shot = ShotUiState::Idle;
-        std::wstring clock;
+        std::wstring clock, clockSuffix;  // "9:41" and "PM", or "21:41" and nothing
         int battery[2] = {-1, -1};  // controller batteries in percent (left, right); -1 = not connected / unknown
         bool operator==(const State&) const = default;
     };

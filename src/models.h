@@ -1,7 +1,8 @@
 #pragma once
 
-// The real Crystal controller models, loaded from Pimax's SteamVR driver (the same OBJ + texture SteamVR
-// renders): <Pimax>\SteamVRSupport\drivers\aapvr\resources\rendermodels\crystal_controller_{left,right}.
+// The real controller models (the same OBJ + texture SteamVR renders). Crystal controllers come from Pimax's
+// SteamVR driver: <Pimax>\SteamVRSupport\drivers\aapvr\resources\rendermodels\crystal_controller_{left,right};
+// Index controllers and Vive wands from SteamVR itself, which Lighthouse tracking needs anyway.
 
 #include <d3d11.h>
 
@@ -9,6 +10,7 @@
 
 #include <winrt/base.h>
 
+#include "controllers.h"
 #include "vrmath.h"
 
 namespace pd {
@@ -34,7 +36,7 @@ struct ControllerModel {
     Pose handToAim;
 };
 
-// hand: 0 = left, 1 = right. Returns a model with an invalid mesh if the files can't be loaded.
-ControllerModel loadControllerModel(ID3D11Device* device, ID3D11DeviceContext* context, int hand);
+// hand: 0 = left, 1 = right. An unknown kind gets the Crystal model. Returns a model with an invalid mesh if the files can't be loaded.
+ControllerModel loadControllerModel(ID3D11Device* device, ID3D11DeviceContext* context, ControllerKind kind, int hand);
 
 }  // namespace pd

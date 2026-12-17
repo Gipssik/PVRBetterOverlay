@@ -521,6 +521,7 @@ void WidgetHost::handleArranging(const HandRay rays[2], const pvrInputState& inp
             g.offset = e.world.position - r.point;
             g.corner = m_hoverPart[h] >= kCorner0 && m_hoverPart[h] < kCorner0 + 4 ? m_hoverPart[h] - kCorner0 : -1;
             g.startWidth = p.widthM;
+            g.roll.begin(tiltOf(facing(e.world.position, head.position), e.world.orientation));
             g.startX = (r.panelU - 0.5f) * e.widthM;
             g.startY = (0.5f - r.panelV) * e.heightM;
         }
@@ -555,7 +556,13 @@ void WidgetHost::handleArranging(const HandRay rays[2], const pvrInputState& inp
         g.distance = std::clamp(g.distance * std::exp(sx * dt * 1.2f), kMinDistanceM, kMaxDistanceM);
         Pose world;
         world.position = r.origin + r.dir * g.distance + g.offset;
-        world.orientation = facing(world.position, head.position);
+        float handTilt = 0;
+        bool snapped = false;
+        // Not with the gaze: nobody holds their head level while looking around.
+        const bool tiltValid = !r.gaze && tiltAround(r.hand.orientation, r.dir, handTilt);
+        const float tilt = g.roll.update(tiltValid, handTilt, snapped);
+        if (snapped) haptic(h);
+        world.orientation = facing(world.position, head.position) * quatFromAxisAngle({0, 0, 1}, tilt);
         p.pose = compose(inverse(p.anchor == Anchor::Head ? head : m_anchor), world);
         p.placed = true;
         e.world = world;

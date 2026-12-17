@@ -11,7 +11,8 @@ like the original, draws it over games and sends the home button to it.
 
 > Unofficial community project, not affiliated with or endorsed by Pimax. Developed and tested on a
 > **Pimax Crystal Light** with Pimax Play (PVR runtime 1.33) on Windows 11. Other Pimax headsets on the
-> same runtime may work but haven't been tested.
+> same runtime may work but haven't been tested. Lighthouse tracking with Valve Index controllers or Vive
+> wands is **experimental**; see [Lighthouse tracking](#lighthouse-tracking).
 
 ## Features
 
@@ -39,7 +40,8 @@ like the original, draws it over games and sends the home button to it.
 - **Settings in the headset**: screen size and distance, headset volume, Windows audio output / input.
 - **System widgets**: FPS and frame time (green at the headset's refresh rate, "SS" while Smart Smoothing
   runs), a frame time graph, frame rate stability (average, 1% low, time at full rate), the headset's Pimax
-  settings, GPU (load, VRAM, temperature, clock, power, fan), CPU (load, busiest thread, clock), memory, a
+  settings, GPU (load, VRAM, temperature, clock, power, fan), CPU (load, busiest thread, clock, power, temperature), power
+  draw and energy used, memory, a
   one-line summary, a clock and the session time with a break reminder. They show whenever the screens are
   hidden, in a game or not.
 - **Sim racing widgets over your game**: delta, lap times, relative, standings, fuel / energy, tyres,
@@ -64,7 +66,8 @@ like the original, draws it over games and sends the home button to it.
   Pimax's own overlay, and the volume shows for a moment, over games too. A change from Windows shows the
   same way.
 - **Calibrate**: Pimax's room setup and quick floor calibration.
-- **Environment**: calm "above the clouds" scenery while no game is running.
+- **Environment**: calm "above the clouds" scenery while no game is running, or a picture of your own
+  (Settings > Display > Choose a picture): any photo, or a 360° panorama that surrounds you.
 - **Screen off when idle**: the headset display turns off after Pimax's timeout (2 min by default)
   without movement, like with Pimax's own overlay.
 - **Updates from the headset**: new releases show up in Settings > Updates; "Update now" installs them
@@ -142,7 +145,7 @@ Prefer PowerShell? `install.ps1` / `uninstall.ps1` in an administrator PowerShel
 | Grip + stick left / right | move the screens closer / farther |
 | Grip + trigger on a window on a monitor | pull it out into VR as a window of its own, held by that hand (an undocked panel comes alone) |
 | Grip + trigger on a window in VR | move it (like holding its bar) |
-| Volume up / down on the headset | headset volume, 5% a press (held: keeps going) |
+| Volume up / down on the headset | headset volume, 5% a press (held: keeps going); a meter shows it until 3 s after the last change |
 | Both volume buttons (hands-free mode) | press: click where you look; hold 1 s: show / hide the overlay (a press shows it while it's hidden); hold 2 s: hold down until let go |
 | Your shortcuts (Settings > Shortcuts) | whatever you bound them to, over games too |
 
@@ -155,6 +158,24 @@ volume buttons are used); picking a controller up gives it the pointer back. The
 cursor only while it clicks or drags, so the physical mouse keeps working meanwhile. The volume buttons still
 change the volume when pressed one at a time (a press waits 0.15 s for the other one first); pressed
 together they're one button and leave the volume alone.
+
+### Lighthouse tracking
+
+The overlay follows whatever tracking the Pimax runtime uses, so with base stations set up in Pimax Play it
+needs no setup of its own. It recognizes the controllers when they're first tracked; the differences:
+
+| | Index controllers | Vive wands |
+|---|---|---|
+| Right click | B | menu button |
+| Stick | stick | press the trackpad's edge |
+| Stick click (latch a key) | stick click | press the trackpad's center |
+| Grip | squeeze firmly (just holding it doesn't count) | grip button |
+| Home | system button | system button |
+
+The controllers' models come from SteamVR; without them only the lasers show. If the laser points too high or
+low, change `pointer_pitch_deg`; if the controllers aren't recognized, set `controller_type` (both under
+[Configuration](#configuration)). In bug reports, include `overlay.log` from a run of `--probe` with the
+controllers on.
 
 **Toolbar** (below the screens): **Games** · **Theater** · **Passthrough** · **Keyboard** | **Screenshot** ·
 **Record** | **Calibrate** · **Windows** · **Widgets** · **Settings**, and a clock with the controllers'
@@ -208,14 +229,15 @@ batteries under it (as Pimax Play reports them, while it runs).
 - **Plugins** lists the plugins (Sim racing, System, imported ones) with a switch each, and **Import**.
   A plugin's page shows its widgets in place of the screens so you can arrange them: point at one and hold
   the trigger to move it; while holding, the stick changes its size (up / down) and distance (left /
-  right). Drag a corner to resize it; **Reset size** on a resized widget puts the default size back.
+  right). Turn your wrist while holding it to tilt it
+  (it clicks into place when it's level or upright). Drag a corner to resize it; **Reset size** on a resized widget puts the default size back.
   Its tabs switch widgets on and off and set each one up (in place or with your head, opacity, lock, options), pick
   the look (theme, panel or transparent, gaze dimming), manage the plugin's presets (and the game each is
   for), its settings, and remove an imported one. Widgets show while the overlay is hidden, in a game or
   not; racing ones only while you're on track. Details in [docs/plugins.md](docs/plugins.md).
 - **Settings** (tabs on the left):
-  - *Display*: size and distance sliders (theater has its own), curved / flat, environment, recenter,
-    room setup.
+  - *Display*: size and distance sliders (theater has its own), curved / flat, environment and its
+    background (clouds or your own picture), recenter, room setup, 12 / 24-hour clock.
   - *Overlay*: **hands-free mode**, and **Screens to you**: each time the overlay shows, the screens (with
     the toolbar) come to where you look. That's not a recenter: widgets and windows stay where they are.
   - *Shortcuts*: each action with a **Keyboard** column and an **Alternative** one (a key, or a wheel, button
@@ -255,8 +277,11 @@ log is `overlay.log` in the same folder; please attach it to bug reports.
 | `curved` | 1 | wrap the screens around you (edges touch exactly) instead of one flat wall |
 | `srgb` | 1 | treat desktop pixels as sRGB; set 0 if colors look washed out or too dark |
 | `environment` | 1 | draw the "above the clouds" scenery when no game runs (0 = Pimax's background) |
+| `background_image` | — | your picture in this folder (set from the headset); `background_on` = 0 shows the clouds instead |
+| `clock` | auto | the toolbar's clock: `12`, `24`, or `auto` = as Windows shows the time |
 | `theater_width_m` / `theater_distance_m` | 3.2 / 2.4 | theater screen size and distance |
 | `pointer_pitch_deg` | 0 | tilt the laser if pointing feels off |
+| `controller_type` | auto | `crystal`, `index` or `vive` to override what the Pimax runtime reports (needs an overlay restart) |
 | `pointer_smoothing` | 0.5 | 0 = raw, higher = steadier cursor |
 | `record_fps` | 60 | recording frame rate |
 | `record_bitrate_mbps` | 30 | recording video bitrate |
@@ -293,7 +318,9 @@ The screen-off timeout is Pimax's own setting (`screen_off_timeout_second` in
   buttons are read from the devices themselves. `pi_overlay.exe --watch-input 30`
   logs every key and button the Shortcuts tab would see for 30 s (in `overlay.log`), to check a wheel.
 - Controller batteries come from Pimax Play's log, so they show only while Pimax Play runs (it normally does).
-- No CPU temperature: Windows can't read it without a kernel driver, and the overlay installs none.
+- CPU temperature needs a monitoring program: Windows can't read it without a kernel driver, and the overlay
+  installs none. Run Core Temp, MSI Afterburner (tick CPU temperature in its monitoring settings) or Libre
+  Hardware Monitor (Options > Remote web server > Run), and the CPU widget picks it up.
 
 ## Building from source
 

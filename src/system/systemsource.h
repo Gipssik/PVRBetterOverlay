@@ -5,6 +5,7 @@
 
 #include <windows.h>
 
+#include <chrono>
 #include <string>
 
 #include "fpsmeter.h"
@@ -41,6 +42,7 @@ private:
     Snapshot m_snapshot;
     bool m_dirty = true;
     long long m_second = 0;
+    std::chrono::steady_clock::time_point m_powerAt{};  // of the last reading counted into usedWh
 };
 
 }  // namespace pd::sys

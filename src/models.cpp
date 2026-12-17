@@ -19,12 +19,29 @@ namespace pd {
 using winrt::Windows::Data::Json::JsonObject;
 
 namespace {
-std::wstring modelDir(int hand) {
+std::wstring crystalModelDir(int hand) {
     wchar_t install[MAX_PATH] = L"C:\\Program Files\\Pimax";
     DWORD size = sizeof install;
     RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Pimax", L"InstallPath", RRF_RT_REG_SZ, nullptr, install, &size);
     return std::wstring(install) + L"\\SteamVRSupport\\drivers\\aapvr\\resources\\rendermodels\\crystal_controller_" +
            (hand == 0 ? L"left" : L"right");
+}
+
+// SteamVR's folder, from the file every OpenVR app finds it with. Empty if SteamVR isn't installed.
+std::wstring steamVrDir() {
+    wchar_t local[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return {};
+    std::ifstream in(std::wstring(local) + L"\\openvr\\openvrpaths.vrpath");
+    if (!in) return {};
+    std::stringstream ss;
+    ss << in.rdbuf();
+    try {
+        const auto runtimes = JsonObject::Parse(winrt::to_hstring(ss.str())).GetNamedArray(L"runtime");
+        return runtimes.Size() > 0 ? std::wstring(runtimes.GetStringAt(0)) : std::wstring();
+    } catch (const winrt::hresult_error&) {
+        return {};
+    }
 }
 
 // Minimal OBJ reader: v / vt / vn / f (polygons fanned into triangles). UVs flipped for D3D.
@@ -141,10 +158,26 @@ Pose componentPose(const JsonObject& components, const wchar_t* name) {
 }
 }  // namespace
 
-ControllerModel loadControllerModel(ID3D11Device* device, ID3D11DeviceContext* context, int hand) {
+ControllerModel loadControllerModel(ID3D11Device* device, ID3D11DeviceContext* context, ControllerKind kind,
+                                    int hand) {
     ControllerModel model;
-    const std::wstring dir = modelDir(hand);
-    const std::wstring base = std::wstring(L"crystal_controller_") + (hand == 0 ? L"left" : L"right");
+    std::wstring dir = crystalModelDir(hand);
+    std::wstring base = std::wstring(L"crystal_controller_") + (hand == 0 ? L"left" : L"right");
+    const bool steamVrModel = kind == ControllerKind::Index || kind == ControllerKind::Vive;
+    if (steamVrModel) {
+        const std::wstring steamVr = steamVrDir();
+        if (steamVr.empty()) {
+            LOG("controller model %d: SteamVR not found, drawing the laser only", hand);
+            return model;
+        }
+        if (kind == ControllerKind::Index) {
+            base = std::wstring(L"valve_controller_knu_1_0_") + (hand == 0 ? L"left" : L"right");
+            dir = steamVr + L"\\drivers\\indexcontroller\\resources\\rendermodels\\" + base;
+        } else {
+            base = L"vr_controller_vive_1_5";
+            dir = steamVr + L"\\resources\\rendermodels\\" + base;
+        }
+    }
 
     std::string textureName;
     const auto vertices = readObj(dir + L"\\" + base + L".obj", &textureName);
@@ -160,6 +193,14 @@ ControllerModel loadControllerModel(ID3D11Device* device, ID3D11DeviceContext* c
     if (FAILED(device->CreateBuffer(&bd, &init, model.mesh.vertices.put()))) return model;
     model.mesh.vertexCount = static_cast<UINT>(vertices.size());
     model.mesh.albedo = loadTexture(device, context, dir + L"\\" + std::wstring(textureName.begin(), textureName.end()));
+
+    if (steamVrModel) {
+        // SteamVR draws these right at the device's pose, which is what the runtime passes on as the hand pose.
+        model.handToAim = controllerRayOffset(kind, hand);
+        LOG("controller model %d: %s, %u vertices, texture %s", hand, controllerKindName(kind), model.mesh.vertexCount,
+            model.mesh.albedo ? "ok" : "MISSING");
+        return model;
+    }
 
     // Placement. PimaxXR (the open-source Pimax OpenXR runtime) defines the Crystal controller's OpenXR aim
     // pose relative to the runtime's hand pose as: 5 degrees down, 3 cm up, 6 cm forward. The render model

@@ -11,6 +11,7 @@
 
 #include "PVR_API.h"
 #include "PVR_API_D3D.h"
+#include "background.h"
 #include "capture.h"
 #include "eyelayer.h"
 #include "fpsmeter.h"
@@ -82,6 +83,9 @@ private:
     void runDevCommand(const std::string& line, double now, const pvrPosef& head);
     void logStatusChanges(const pvrHmdStatus& status);
     void logButtonChanges(const pvrInputState& input);
+    void updateControllerKinds(const pvrTrackingState& tracking, double now);
+    void setControllerKind(int hand, ControllerKind kind);
+    void readInput(pvrInputState& input);  // the runtime's input, as a Crystal controller would report it
     void setVisible(bool visible, const char* reason);
     bool wantEnvironment() const;
     bool wantComposited() const;
@@ -209,6 +213,13 @@ private:
     bool m_eyeLayerOk = false;
     EyeLayer m_envLayer;  // environment, behind the screens
     bool m_envLayerOk = false;
+    // The user's picture: sharper than the clouds need, so a layer of its own, made when a picture is first shown.
+    EyeLayer m_pictureLayer;
+    bool m_pictureLayerTried = false, m_pictureLayerOk = false;
+    Background m_background;
+    bool wantPicture() const { return m_settings.backgroundOn && !m_settings.background.empty(); }
+    void showPicture(bool on);
+    bool clock12() const;
     // CAPTURE RULE. Pimax's undistorted mirror (what PimaxToolkit records and screenshots) misplaces quad
     // layers: in captures they come out shrunk and shifted, though they're right in the headset. So:
     //  - while capturing (record mode), every quad-like thing (screens, panels, windows, widgets, and anything
@@ -348,6 +359,13 @@ private:
 
     bool m_theater = false;
     ControllerModel m_controllers[2];
+    ControllerKind m_controllerKind[2] = {ControllerKind::Unknown, ControllerKind::Unknown};
+    ControllerAdapter m_controllerAdapter[2];
+    bool m_controllerAsked[2] = {};       // the runtime was asked what this hand holds since it was last picked up
+    double m_controllerSeenAt[2] = {-1, -1};  // last tracked
+    int m_controllerAsks[2] = {};
+    double m_nextControllerAsk[2] = {};
+    bool m_rawTriggerDown[2] = {};
 
     Recorder m_recorder;
     Screenshotter m_screenshot;
@@ -421,6 +439,8 @@ private:
     LayerGroup m_hudGroup;
     double m_volumeHudUntil = 0;
     HudPanel::Volume m_volumeHud;
+    bool m_anchorHadPosition = false;  // the head's position was tracked when the anchor was set
+    bool m_headPositionTracked = false;
     bool m_visible = true;  // screens, panel and lasers (home button toggles this)
 
     bool m_systemDown[2] = {};

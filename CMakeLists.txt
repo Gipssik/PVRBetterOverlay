@@ -11,8 +11,8 @@ set(PD_COMMON_OPTS /W4 /permissive- /EHsc /utf-8 /Zc:__cplusplus /external:W0)
 
 # Pure math/layout code, no Windows or PVR dependencies, so it can be unit tested.
 add_library(overlay_core STATIC src/layout.cpp src/idle.cpp src/updatecore.cpp src/keyboardlayout.cpp src/pimaxconfig.cpp
-    src/fpsmeter.cpp src/windowmatch.cpp src/sim/lmuconvert.cpp src/sim/simcalc.cpp src/sim/trackers.cpp src/sim/simdemo.cpp
-    src/system/pimaxplay.cpp src/system/sysdemo.cpp src/handsfree.cpp)
+    src/fpsmeter.cpp src/controllers.cpp src/windowmatch.cpp src/sim/lmuconvert.cpp src/sim/simcalc.cpp src/sim/trackers.cpp src/sim/simdemo.cpp
+    src/system/pimaxplay.cpp src/system/sysdemo.cpp src/system/cpusensors.cpp src/handsfree.cpp)
 target_include_directories(overlay_core PUBLIC src)
 target_compile_options(overlay_core PRIVATE ${PD_COMMON_OPTS})
 
@@ -20,6 +20,7 @@ add_executable(overlay WIN32
     src/main.cpp
     src/overlay.cpp
     src/capture.cpp
+    src/background.cpp
     src/eyelayer.cpp
     src/games.cpp
     src/piservice.cpp
@@ -77,6 +78,14 @@ add_executable(idle_test tests/idle_test.cpp)
 target_link_libraries(idle_test PRIVATE overlay_core)
 target_compile_options(idle_test PRIVATE ${PD_COMMON_OPTS})
 add_test(NAME idle_test COMMAND idle_test)
+add_executable(controllers_test tests/controllers_test.cpp)
+target_link_libraries(controllers_test PRIVATE overlay_core)
+target_compile_options(controllers_test PRIVATE ${PD_COMMON_OPTS})
+add_test(NAME controllers_test COMMAND controllers_test)
+add_executable(roll_test tests/roll_test.cpp)
+target_link_libraries(roll_test PRIVATE overlay_core)
+target_compile_options(roll_test PRIVATE ${PD_COMMON_OPTS})
+add_test(NAME roll_test COMMAND roll_test)
 add_executable(updatecore_test tests/updatecore_test.cpp)
 target_link_libraries(updatecore_test PRIVATE overlay_core)
 target_compile_options(updatecore_test PRIVATE ${PD_COMMON_OPTS})
