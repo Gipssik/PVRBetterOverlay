@@ -130,8 +130,8 @@ constexpr D2D1_RECT_F kVersionRect{60, 150, 1540, 215};
 constexpr D2D1_RECT_F kUpdateLineRect{60, 220, 1540, 290};
 constexpr float kProgressY = 318;
 constexpr D2D1_RECT_F kUpdateNoteRect{60, 295, 1540, 345};
-constexpr float kNotesTop = 365, kNotesLineH = 44;
-constexpr int kMaxNoteLines = 7;
+// The notes list below the title scrolls when it is taller than the space above the buttons.
+constexpr float kNotesTop = 365, kNotesListTop = kNotesTop + 60, kNotesListBottom = 725, kNotesLineGap = 8;
 constexpr float kUpdateButtonsTop = 745, kUpdateButtonsBottom = 840, kUpdateButtonW = 440, kUpdateButtonGap = 20;
 constexpr float kUpdateAutoRow = 910;
 
@@ -1085,14 +1085,33 @@ void SettingsPanel::drawUpdates(const State& s) {
         brush->SetColor(kText);
         d2d->DrawText(s.notesTitle.c_str(), static_cast<UINT32>(s.notesTitle.size()), m_titleFormat.get(),
                       {kLabelLeft, kNotesTop, kValueRight, kNotesTop + 56}, brush);
+        // Every line in full (long ones wrap); the list scrolls with the stick when it doesn't fit.
+        const float scroll = std::clamp(s.notesScroll, 0.0f, m_notesMaxScroll);
+        const float textLeft = kLabelLeft + 10, textRight = kValueRight - 30;  // room for the scroll bar
+        d2d->PushAxisAlignedClip({0, kNotesListTop, kContentW, kNotesListBottom}, D2D1_ANTIALIAS_MODE_ALIASED);
         brush->SetColor(kTextDim);
-        const int count = std::min<int>(kMaxNoteLines, static_cast<int>(s.updateNotes.size()));
-        for (int i = 0; i < count; ++i) {
-            const float top = kNotesTop + 60 + i * kNotesLineH;
-            const auto& line = s.updateNotes[i];
-            d2d->DrawText(line.c_str(), static_cast<UINT32>(line.size()), m_listFormat.get(),
-                          {kLabelLeft + 10, top, kValueRight, top + kNotesLineH}, brush);
+        float y = kNotesListTop - scroll;
+        for (const auto& line : s.updateNotes) {
+            winrt::com_ptr<IDWriteTextLayout> layout;
+            m_surface.dwrite()->CreateTextLayout(line.c_str(), static_cast<UINT32>(line.size()), m_paraFormat.get(),
+                                                 textRight - textLeft, 2000, layout.put());
+            DWRITE_TEXT_METRICS m{};
+            layout->GetMetrics(&m);
+            if (y + m.height > kNotesListTop && y < kNotesListBottom) d2d->DrawTextLayout({textLeft, y}, layout.get(), brush);
+            y += m.height + kNotesLineGap;
         }
+        d2d->PopAxisAlignedClip();
+        m_notesMaxScroll = std::max(0.0f, y + scroll - kNotesLineGap - kNotesListBottom);
+        if (m_notesMaxScroll > 0) {
+            const float trackTop = kNotesListTop + 4, trackBottom = kNotesListBottom - 4;
+            const float viewFraction = (kNotesListBottom - kNotesListTop) / (kNotesListBottom - kNotesListTop + m_notesMaxScroll);
+            const float thumb = std::max(50.0f, (trackBottom - trackTop) * viewFraction);
+            const float ty = trackTop + (trackBottom - trackTop - thumb) * (scroll / m_notesMaxScroll);
+            brush->SetColor(D2D1_COLOR_F{1, 1, 1, 0.25f});
+            d2d->FillRoundedRectangle({{kContentW - 30.0f, ty, kContentW - 20.0f, ty + thumb}, 5, 5}, brush);
+        }
+    } else {
+        m_notesMaxScroll = 0;
     }
 
     for (const auto& [control, r] : updateButtons(s)) {

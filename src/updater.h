@@ -24,7 +24,7 @@ struct UpdateStatus {
     enum class State { Idle, Checking, UpToDate, Available, Downloading, Installing, Error };
     State state = State::Idle;
     std::string latest;               // newest release version, e.g. "0.2.0" (Available and later)
-    std::vector<std::wstring> notes;  // its release notes, a few plain lines
+    std::vector<std::wstring> notes;  // its release notes as plain lines (the Updates tab scrolls them)
     std::wstring error;
     int progress = 0;                 // percent while downloading
     std::wstring checkedAt;           // local time of the last successful check, "14:02"

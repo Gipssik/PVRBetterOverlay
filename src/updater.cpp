@@ -417,7 +417,7 @@ void Updater::doCheck() {
     if (*latest > *current) {
         m_status.state = UpdateStatus::State::Available;
         m_status.latest = toString(*latest);
-        m_status.notes = releaseNoteLines(jsonString(release, L"body"), 8);
+        m_status.notes = releaseNoteLines(jsonString(release, L"body"), 200);
         m_status.hasExeAsset = !exeUrl.empty() && !shaUrl.empty();
         m_exeUrl = exeUrl;
         m_shaUrl = shaUrl;

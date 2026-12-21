@@ -139,6 +139,7 @@ public:
         SettingsHit hover, pressed;
         float tabScroll = 0;  // sidebar, pixels
         float tipsScroll = 0; // Tips page, pixels
+        float notesScroll = 0; // Updates tab release notes, pixels
         // Display
         bool theater = false;
         float size = 0.5f;  // slider positions 0..1
@@ -251,6 +252,8 @@ public:
     static float maxTabScroll();
     // How far the Tips page scrolls (pixels; known once it has been drawn).
     float maxTipsScroll() const { return m_tipsMaxScroll; }
+    // How far the release notes on the Updates tab scroll (pixels; known once drawn).
+    float maxNotesScroll() const { return m_notesMaxScroll; }
     static bool onSidebar(float u, SettingsTab tab);
     static bool isSlider(SettingsControl control);
 
@@ -290,6 +293,7 @@ private:
     State m_drawn;
     bool m_hasImage = false;
     float m_tipsMaxScroll = 0;
+    float m_notesMaxScroll = 0;
 };
 
 }  // namespace pd

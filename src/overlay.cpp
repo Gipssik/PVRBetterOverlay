@@ -892,6 +892,7 @@ void Overlay::openSheet(Sheet sheet) {
 void Overlay::setSettingsTab(SettingsTab tab) {
     if (tab != m_settingsTab) setQualityView(QualityView::Main);
     if (tab != SettingsTab::Shortcuts) stopShortcutCapture();
+    if (tab == SettingsTab::Updates && tab != m_settingsTab) m_notesScroll = 0;  // notes open at the top
     m_settingsTab = tab;
     switch (tab) {
         case SettingsTab::Headset:
@@ -2115,6 +2116,18 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
         }
         if (scroll != 0) m_tipsScroll = std::clamp(m_tipsScroll + scroll, 0.0f, m_settingsPanel.maxTipsScroll());
     }
+    // ...the release notes on the Updates tab...
+    if (settingsOpen && m_settingsTab == SettingsTab::Updates) {
+        float scroll = 0;
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.onPanel && r.panelId == kSheetId && !SettingsPanel::onSidebar(r.panelU, m_settingsTab)) {
+                const float y = input.JoyStick[h].y;
+                if (std::fabs(y) > 0.2f) scroll -= y * 1000.0f * dt;
+            }
+        }
+        if (scroll != 0) m_notesScroll = std::clamp(m_notesScroll + scroll, 0.0f, m_settingsPanel.maxNotesScroll());
+    }
     // ...and the profile list.
     if (settingsOpen && m_settingsTab == SettingsTab::Quality && m_qualityView == QualityView::Profiles) {
         float scroll = 0;
@@ -2472,6 +2485,7 @@ SettingsPanel::State Overlay::settingsState() const {
     s.tab = m_settingsTab;
     s.tabScroll = m_tabScroll;
     s.tipsScroll = m_tipsScroll;
+    s.notesScroll = m_notesScroll;
     s.handsFree = m_settings.handsFree;
     s.screensToView = m_settings.screensToView;
     if (m_settingsTab == SettingsTab::Overlay) fillRepairState(s);
