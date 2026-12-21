@@ -24,6 +24,7 @@
 #include "models.h"
 #include "audio.h"
 #include "panel.h"
+#include "pimaxcapture.h"
 #include "pimaxconfig.h"
 #include "quality.h"
 #include "settingspanel.h"
@@ -147,6 +148,14 @@ int runWindowsTest(const std::wstring& outDir, const std::wstring& only) {
             if (saveTextureBmp(device.get(), ctx.get(), surface.canvas(), {surface.width(), surface.height()}, path)) {
                 LOG("  saved %ldx%ld -> %ls", size.cx, size.cy, path.c_str());
                 ++saved;
+                // As it looks while minimized on the PC.
+                surface.setPaused(true);
+                if (surface.redraw(1.0f, 0)) {
+                    saveTextureBmp(device.get(), ctx.get(), surface.canvas(), {surface.width(), surface.height()},
+                                   outDir + L"\\window_" + std::to_wstring(saved - 1) + L"_minimized.bmp");
+                }
+                surface.setPaused(false);
+                surface.redraw(saved == 1 ? 0.5f : 1.0f, 0);
                 // The mipmapped copy drawn into recordings: save level 2 (a quarter of the size).
                 if (ID3D11ShaderResourceView* mips = surface.updateMips()) {
                     winrt::com_ptr<ID3D11Resource> res;
@@ -479,6 +488,25 @@ int runPanelPreview(const std::wstring& outDir) {
     ss.updateNotes = {L"What's Changed", L"• Virtual keyboard with latching keys", L"• Updates from GitHub"};
     ss.handsFree = true;
     ss.screensToView = false;
+    ss.autoRepair = true;
+    // Recording: Pimax Play's capture settings.
+    auto recChoice = [](std::vector<std::wstring> labels, int selected) {
+        SettingsPanel::Choice c;
+        c.labels = std::move(labels);
+        c.selected = selected;
+        return c;
+    };
+    ss.recResolution = recChoice({L"Auto", L"1080p", L"1440p", L"4K"}, 3);
+    ss.recAspect = recChoice({L"Original", L"16:9", L"21:9", L"9:16"}, 1);
+    ss.recEye = recChoice({L"Left eye", L"Right eye", L"Both eyes"}, 1);
+    ss.recFps = recChoice({L"30 FPS", L"60 FPS"}, 0);
+    ss.recBitrate = (35.0f - 5) / 45;
+    ss.recBitrateText = L"35 Mbps";
+    ss.recMic = true;
+    ss.recWatermark = false;
+    ss.shotEye = recChoice({L"Left eye", L"Right eye", L"Both eyes"}, 1);
+    ss.shotFormat = recChoice({L"PNG", L"JPEG"}, 0);
+    ss.recordingNote = L"Shared with Pimax Play (read when it starts) \u00B7 Videos\\PimaxEVO\\Recordings";
     ss.shortcuts = {{L"Show / hide overlay", {L"Ctrl+Alt+F9", L"Fanatec CSL DD: Button 12"}, {false, false}},
                     {L"Recenter", {L"F10", L"Fanatec CSL DD: Button 7"}, {false, true}},
                     {L"Hands-free mode", {L"", L""}, {}},
@@ -497,7 +525,7 @@ int runPanelPreview(const std::wstring& outDir) {
         {L"settings_shortcuts", SettingsTab::Shortcuts}, {L"settings_headset", SettingsTab::Headset},
         {L"settings_quality", SettingsTab::Quality}, {L"settings_audio", SettingsTab::Audio},
         {L"settings_updates", SettingsTab::Updates}, {L"settings_tips", SettingsTab::Tips},
-        {L"settings_game", SettingsTab::Game}};
+        {L"settings_recording", SettingsTab::Recording}, {L"settings_game", SettingsTab::Game}};
     for (const auto& [name, tab] : tabs) {
         ss.tab = tab;
         ID3D11Texture2D* tex = settings.drawPreview(ss);
@@ -538,6 +566,20 @@ int runPanelPreview(const std::wstring& outDir) {
     ss.qualityView = QualityView::Main;
     ss.hover = {};
     saveSettings(L"settings_quality_play");
+
+    // Recording with a hovered toggle and Play's settings missing; Overlay with an old repair task.
+    ss.tab = SettingsTab::Recording;
+    ss.hover = {SettingsControl::RecWatermark};
+    ss.recordingNote = L"Pimax Play's settings not found: changes last until restart";
+    ss.recordingNoteWarn = true;
+    saveSettings(L"settings_recording_warn");
+    ss.hover = {};
+    ss.tab = SettingsTab::Overlay;
+    ss.autoRepair = false;
+    ss.autoRepairNote = L"The installed repair task is from before this switch and still repairs: run install.cmd from this version once.";
+    saveSettings(L"settings_overlay_repair_old");
+    ss.autoRepairNote.clear();
+    ss.autoRepair = true;
 
     // Updates tab while downloading, and for a developer build.
     ss.tab = SettingsTab::Updates;
@@ -762,6 +804,11 @@ int runPanelPreview(const std::wstring& outDir) {
     bs.pinned = false;
     saveTextureBmp(device.get(), ctx.get(), bar.drawPreview(bs), {WindowBar::kWidth, WindowBar::kHeight},
                    outDir + L"\\window_bar_remove.bmp");
+    bs.minimized = true;
+    bs.pinned = true;
+    bs.hover = BarElement::Restore;
+    saveTextureBmp(device.get(), ctx.get(), bar.drawPreview(bs), {WindowBar::kWidth, WindowBar::kHeight},
+                   outDir + L"\\window_bar_minimized.bmp");
     NoticePanel notice;
     if (!notice.initialize(nullptr, device.get(), ctx.get())) return 1;
     NoticePanel::State ns{L"“Administrator: Windows PowerShell” runs as administrator",
@@ -814,6 +861,25 @@ int runPanelPreview(const std::wstring& outDir) {
     tex = sheet.drawPreview(gs, games);
     saveTextureBmp(device.get(), ctx.get(), tex, {GamesPanel::kWidth, GamesPanel::kHeight}, outDir + L"\\games_scrolled.bmp");
     return 0;
+}
+
+int runCaptureSettings(const std::wstring& seconds) {
+    CaptureSettings c;
+    const bool found = loadCaptureSettings(c);
+    LOG("capture settings (%ls):", found ? L"from Pimax Play" : L"Pimax Play's file not found, defaults");
+    LOG("  record: resolution %ls, aspect %ls, eye %ls, %d fps, %d Mbps, mic %d, watermark %d", c.resolution.c_str(),
+        c.aspect.c_str(), c.eye.c_str(), c.fps, c.bitrateMbps, c.mic, c.watermark);
+    LOG("  record folder %ls", c.recordDir.c_str());
+    LOG("  screenshot: eye %ls, %ls, folder %ls", c.screenshotEye.c_str(), c.screenshotFormat.c_str(), c.screenshotDir.c_str());
+    LOG("  command: PimaxToolkit %ls", recordArguments(c, c.recordDir, false).c_str());
+    const int secs = std::clamp(_wtoi(seconds.c_str()), 0, 600);
+    if (secs > 0) {
+        CaptureWatch watch;
+        watch.start();
+        for (int i = 0; i < secs * 4; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        LOG("  Pimax Play capturing at the end: %d", watch.active());
+    }
+    return found ? 0 : 1;
 }
 
 int runQualityTest(const std::wstring& outFile) {

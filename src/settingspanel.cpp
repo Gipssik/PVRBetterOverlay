@@ -26,6 +26,7 @@ constexpr TabInfo kTabs[] = {
     {SettingsControl::TabHeadset, SettingsTab::Headset, L"Headset", L"\uE7F6"},        // Headphone
     {SettingsControl::TabQuality, SettingsTab::Quality, L"Quality", L"\uE9E9"},        // Equalizer
     {SettingsControl::TabAudio, SettingsTab::Audio, L"Audio", L"\uE767"},              // Volume
+    {SettingsControl::TabRecording, SettingsTab::Recording, L"Recording", L"\uE714"},  // Video
     {SettingsControl::TabUpdates, SettingsTab::Updates, L"Updates", L"\uE895"},        // Sync
     {SettingsControl::TabTips, SettingsTab::Tips, L"Tips", L"\uE82F"},                 // Lightbulb
 };
@@ -49,9 +50,16 @@ float contentLeft(SettingsTab tab) {
 }
 
 // Overlay tab rows.
-constexpr float kOvHandsFree = 200, kOvScreens = 560;
+constexpr float kOvHandsFree = 200, kOvScreens = 520, kOvRepair = 790;
 constexpr D2D1_RECT_F kOvHandsFreeText{470, 250, 1540, 470};
-constexpr D2D1_RECT_F kOvScreensText{470, 610, 1540, 740};
+constexpr D2D1_RECT_F kOvScreensText{470, 570, 1540, 700};
+constexpr D2D1_RECT_F kOvRepairText{470, 840, 1540, 980};
+
+// Recording tab: nine rows, closer together than elsewhere.
+constexpr float kRecRow[] = {178, 270, 362, 454, 546, 638, 730, 822, 914};
+constexpr float kRecPitch = 92;
+constexpr D2D1_RECT_F kRecNote{560, 28, 1450, 108};
+D2D1_RECT_F recToggleRow(float y) { return {kLabelLeft - 20, y - kRecPitch / 2, kValueRight + 20, y + kRecPitch / 2}; }
 
 // Shortcuts tab: action name, then the keyboard and the alternative column.
 constexpr float kScHeaderTop = 145, kScHeaderBottom = 200, kScTop = 212, kScPitch = 76, kScRowH = 64;
@@ -192,6 +200,7 @@ bool SettingsPanel::initialize(pvrSessionHandle session, ID3D11Device* device, I
     m_valueFormat = m_surface.makeTextFormat(38, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING);
     m_buttonFormat = m_surface.makeTextFormat(38, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
     m_noteFormat = m_surface.makeTextFormat(28, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
+    m_noteRightFormat = m_surface.makeTextFormat(28, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING);
     m_iconFormat = m_surface.makeIconFormat(40);
     m_closeIconFormat = m_surface.makeIconFormat(34);
     m_listFormat = m_surface.makeTextFormat(32, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -237,7 +246,7 @@ bool SettingsPanel::onSidebar(float u, SettingsTab tab) { return tab != Settings
 bool SettingsPanel::isSlider(SettingsControl c) {
     return c == SettingsControl::SizeSlider || c == SettingsControl::DistanceSlider || c == SettingsControl::Brightness ||
            c == SettingsControl::HeadsetVolume || c == SettingsControl::LocalDimming || c == SettingsControl::RenderRate ||
-           c == SettingsControl::GameRenderRate;
+           c == SettingsControl::GameRenderRate || c == SettingsControl::RecBitrate;
 }
 
 SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
@@ -354,7 +363,23 @@ SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
         case SettingsTab::Overlay:
             if (s.handsFreeSupported && inside(rowRect(kOvHandsFree), x, y)) return {SettingsControl::HandsFree};
             if (inside(rowRect(kOvScreens), x, y)) return {SettingsControl::ScreensToView};
+            if (s.autoRepairEnabled && inside(rowRect(kOvRepair), x, y)) return {SettingsControl::AutoRepair};
             break;
+        case SettingsTab::Recording: {
+            const std::pair<const Choice*, SettingsControl> choices[] = {
+                {&s.recResolution, SettingsControl::RecResolution}, {&s.recAspect, SettingsControl::RecAspect},
+                {&s.recEye, SettingsControl::RecEye}, {&s.recFps, SettingsControl::RecFps}};
+            for (int i = 0; i < 4; ++i) {
+                if (auto h = choice(kRecRow[i], *choices[i].first, choices[i].second); h.control != SettingsControl::None) return h;
+            }
+            const D2D1_RECT_F bitrate{kTrackLeft - 40, kRecRow[4] - kRecPitch / 2, kTrackRight + 40, kRecRow[4] + kRecPitch / 2};
+            if (inside(bitrate, x, y)) return {SettingsControl::RecBitrate};
+            if (inside(recToggleRow(kRecRow[5]), x, y)) return {SettingsControl::RecMic};
+            if (inside(recToggleRow(kRecRow[6]), x, y)) return {SettingsControl::RecWatermark};
+            if (auto h = choice(kRecRow[7], s.shotEye, SettingsControl::ShotEye); h.control != SettingsControl::None) return h;
+            if (auto h = choice(kRecRow[8], s.shotFormat, SettingsControl::ShotFormat); h.control != SettingsControl::None) return h;
+            break;
+        }
         case SettingsTab::Shortcuts:
             for (int row = 0; row < static_cast<int>(s.shortcuts.size()); ++row) {
                 for (int column = 0; column < 2; ++column) {
@@ -642,6 +667,7 @@ void SettingsPanel::draw(const State& s) {
             break;
         }
         case SettingsTab::Overlay: drawOverlayTab(s); break;
+        case SettingsTab::Recording: drawRecording(s); break;
         case SettingsTab::Shortcuts: drawShortcuts(s); break;
         case SettingsTab::Updates: drawUpdates(s); break;
         case SettingsTab::Tips: drawTips(s); break;
@@ -935,6 +961,34 @@ void SettingsPanel::drawOverlayTab(const State& s) {
              L"Not a recenter: only the screens and the toolbar come to where you look. Widgets and windows stay where they "
              L"are. Recenter (or holding Home) moves everything.",
              kTextDim);
+    drawToggle(kOvRepair, SettingsControl::AutoRepair, L"Stay installed", s.autoRepair && s.autoRepairEnabled, s,
+               L"After Pimax Play updates", s.autoRepairEnabled);
+    drawNote(kOvRepairText,
+             s.autoRepairNote.empty()
+                 ? L"A Pimax Play update can put Pimax's own overlay back. A task checks every 10 minutes and links "
+                   L"PVRBetterOverlay in again. Switched off, Pimax's overlay stays until you run install.cmd."
+                 : s.autoRepairNote,
+             s.autoRepairNote.empty() ? kTextDim : kWarn);
+}
+
+void SettingsPanel::drawRecording(const State& s) {
+    auto* d2d = m_surface.d2d();
+    auto* brush = m_surface.brush();
+    // Next to the page title: whose settings these are, or a warning.
+    if (!s.recordingNote.empty()) {
+        brush->SetColor(s.recordingNoteWarn ? kWarn : kTextDim);
+        d2d->DrawText(s.recordingNote.c_str(), static_cast<UINT32>(s.recordingNote.size()), m_noteRightFormat.get(), kRecNote,
+                      brush);
+    }
+    drawChoice(kRecRow[0], SettingsControl::RecResolution, L"Resolution", s.recResolution, s);
+    drawChoice(kRecRow[1], SettingsControl::RecAspect, L"Aspect ratio", s.recAspect, s);
+    drawChoice(kRecRow[2], SettingsControl::RecEye, L"Eye", s.recEye, s);
+    drawChoice(kRecRow[3], SettingsControl::RecFps, L"Frame rate", s.recFps, s);
+    drawSlider(kRecRow[4], SettingsControl::RecBitrate, L"Bitrate", s.recBitrate, s.recBitrateText, s);
+    drawToggle(kRecRow[5], SettingsControl::RecMic, L"Microphone", s.recMic, s, L"Your voice, with the game's sound");
+    drawToggle(kRecRow[6], SettingsControl::RecWatermark, L"Watermark", s.recWatermark, s, L"\u201CPimax EVO\u201D in the video");
+    drawChoice(kRecRow[7], SettingsControl::ShotEye, L"Screenshot", s.shotEye, s);
+    drawChoice(kRecRow[8], SettingsControl::ShotFormat, L"Image format", s.shotFormat, s);
 }
 
 void SettingsPanel::drawShortcuts(const State& s) {

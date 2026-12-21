@@ -272,7 +272,14 @@ void WindowHost::updateImage(Entry& e) {
     winrt::com_ptr<ID3D11Texture2D> frame;
     SIZE size{};
     if (e.capture->takeFresh(frame, size)) {
+        e.surface->setPaused(e.minimized);
         if (e.surface->draw(frame.get(), size, opacity, e.cornerPx, m_frame.now)) e.drawnOpacity = opacity;
+        return;
+    }
+    // Minimized on the PC: Windows stops drawing it, so no frames come. Keep the last image, dimmed and labeled.
+    if (e.surface->paused() != e.minimized && e.surface->hasImage()) {
+        e.surface->setPaused(e.minimized);
+        if (e.surface->redraw(opacity, m_frame.now)) e.drawnOpacity = opacity;
         return;
     }
     // No new frame: a still window sends none. Redraw for a new opacity, or once its new size has settled.
@@ -295,6 +302,7 @@ void WindowHost::update(const Frame& f) {
         if (!e.hwnd || !e.capture || !e.surface) continue;
         e.capture->poll();  // keeps the pool drained even while not shown
         if (!canShow || !e.onDesktop || !(f.overlayVisible || e.pinned)) continue;
+        e.minimized = IsIconic(e.hwnd) != 0;  // every frame: the paused label comes and goes with it
         if (f.overlayVisible && !e.minimized) {
             RECT r{};
             if (windowFrame(e.hwnd, r)) e.frame = r;  // where clicks go: follow it closely
@@ -316,6 +324,7 @@ void WindowHost::update(const Frame& f) {
         WindowBar::State s;
         s.title = e.key.title;
         s.pinned = e.pinned;
+        s.minimized = e.minimized;
         for (int h = 0; h < 2; ++h) {
             if (m_grab[h].entry == slot.entry && m_grab[h].corner < 0) s.grabbed = true;
             if (m_hoverBar[h] == slot.entry && m_hoverElement[h] != BarElement::None) s.hover = m_hoverElement[h];
@@ -504,7 +513,7 @@ WindowHost::Action WindowHost::handleInput(const HandRay rays[2], const pvrInput
                                ? r.panelId - kWindowCornerBase
                                : -1;
         m_hoverBar[h] = bar;
-        m_hoverElement[h] = bar >= 0 ? WindowBar::hitTest(r.panelU, r.panelV) : BarElement::None;
+        m_hoverElement[h] = bar >= 0 ? WindowBar::hitTest(r.panelU, r.panelV, m_entries[bar]->minimized) : BarElement::None;
         m_hoverCorner[h] = corner;
         m_hoverEntry[h] = content >= 0 ? content : bar >= 0 ? bar : corner >= 0 ? corner / 4 : -1;
         if (m_hoverEntry[h] >= 0) m_entries[m_hoverEntry[h]]->barUntil = m_frame.now + kBarLinger;
@@ -550,6 +559,7 @@ WindowHost::Action WindowHost::handleInput(const HandRay rays[2], const pvrInput
             if (p.entry < count && bar == p.entry && m_hoverElement[h] == p.element) {
                 switch (p.element) {
                     case BarElement::Pin: setPinned(static_cast<size_t>(p.entry), !m_entries[p.entry]->pinned); break;
+                    case BarElement::Restore: restore(static_cast<size_t>(p.entry)); break;
                     case BarElement::Settings: action = {Action::Kind::OpenPage, static_cast<size_t>(p.entry)}; break;
                     case BarElement::Remove:
                         remove(static_cast<size_t>(p.entry));
@@ -682,6 +692,14 @@ WindowHost::Info WindowHost::info(size_t i) const {
 }
 
 void WindowHost::refreshOpenWindows() { m_open = listDesktopWindows(); }
+
+void WindowHost::restore(size_t i) {
+    if (i >= m_entries.size() || !m_entries[i]->hwnd) return;
+    const HWND hwnd = m_entries[i]->hwnd;
+    // Like adding a minimized window: back on the desktop without taking the focus (a game keeps it).
+    if (IsIconic(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    LOG("windows: restored \"%ls\" on the desktop", m_entries[i]->key.title.c_str());
+}
 
 bool WindowHost::add(HWND hwnd) {
     if (find(hwnd) >= 0) return false;

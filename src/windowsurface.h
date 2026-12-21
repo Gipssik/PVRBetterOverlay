@@ -7,9 +7,13 @@
 // Windows change size (sometimes every frame while being resized), and swapchains are slow to remake. So
 // the canvas keeps its size until the window's has been steady for a moment; meanwhile the frames are scaled
 // into it.
+//
+// A minimized window can't be captured (Windows doesn't draw it), so its last image stays; "paused" dims it and
+// says so.
 
 #include <d2d1_1.h>
 #include <d3d11.h>
+#include <dwrite.h>
 
 #include <vector>
 
@@ -40,6 +44,9 @@ public:
     bool redraw(float opacity, double now);
 
     bool hasImage() const { return m_hasImage; }
+    // Dim the image and say the window is minimized on the PC (call redraw() after a change).
+    void setPaused(bool paused) { m_paused = paused; }
+    bool paused() const { return m_paused; }
     pvrTextureSwapChain chain() const { return m_chain; }
     ID3D11ShaderResourceView* srv() const { return m_canvasSrv.get(); }
     ID3D11Texture2D* canvas() const { return m_canvas.get(); }
@@ -57,6 +64,7 @@ private:
     bool ensureSource(SIZE content);
     bool ensureCanvas(SIZE content, double now);
     bool render(float opacity);
+    void drawPausedLabel(float w, float h);
 
     pvrSessionHandle m_session = nullptr;
     ID3D11Device* m_device = nullptr;
@@ -80,6 +88,10 @@ private:
     SIZE m_pending{};  // a new size waiting to settle
     double m_pendingSince = 0;
     bool m_hasImage = false;
+    bool m_paused = false;
+    winrt::com_ptr<IDWriteFactory> m_dwrite;
+    winrt::com_ptr<IDWriteTextFormat> m_pausedFormat, m_pausedDetailFormat, m_pausedIconFormat;
+    float m_pausedFontSize = 0;
 
     winrt::com_ptr<ID3D11Texture2D> m_mipTex;
     winrt::com_ptr<ID3D11ShaderResourceView> m_mipSrv;

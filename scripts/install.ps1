@@ -8,10 +8,12 @@
   From a repo checkout, the symlink points at bin\pi_overlay.exe, so later deploys need no admin rights.
 
   A scheduled task ("PVRBetterOverlay Repair", as SYSTEM) puts the link back if a Pimax Play update
-  restores Pimax's overlay; -NoRepairTask skips it.
+  restores Pimax's overlay. install.cmd asks whether to set it up; -NoRepairTask skips it without asking.
+  Once installed, the overlay's Settings > Overlay > "Stay installed" switch pauses it: the task reads
+  auto_repair in the overlay's settings.ini in -DataDir (the signed-in user's %LOCALAPPDATA%\PVRBetterOverlay).
 #>
 #Requires -RunAsAdministrator
-param([string]$AppDir, [switch]$NoRepairTask, [switch]$Pause)
+param([string]$AppDir, [string]$DataDir, [switch]$NoRepairTask, [switch]$Pause)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\common.ps1"
 
@@ -21,6 +23,21 @@ try {
     if (-not (Test-IsOurExe $OurExe)) { throw "$OurExe is not a PVRBetterOverlay build." }
     # Downloaded files carry the "from the internet" mark; pi_server launches the exe, so clear it.
     Unblock-File -LiteralPath $OurExe -ErrorAction SilentlyContinue
+
+    # install.cmd runs this in a window of its own (-Pause): ask there, unless the command line already said.
+    $withRepairTask = -not $NoRepairTask
+    if ($withRepairTask -and $Pause) {
+        Write-Host ''
+        Write-Host "A Pimax Play update can put Pimax's own overlay back in place of PVRBetterOverlay."
+        Write-Host 'A scheduled task can check every 10 minutes and put PVRBetterOverlay back (you can pause it later'
+        Write-Host 'in the overlay: Settings > Overlay > Stay installed).'
+        $answer = Read-Host 'Set up that task? [Y/n]'
+        $withRepairTask = $answer -notmatch '^\s*n'
+    }
+    # The overlay's own folder (settings.ini): install.cmd passes the signed-in user's, as for -AppDir.
+    if (-not $DataDir) { $DataDir = Join-Path $env:LOCALAPPDATA 'PVRBetterOverlay' }
+    $DataDir = Get-FullPath $DataDir
+
     Initialize-DataRoot
 
     if ($IsRelease) {
@@ -60,9 +77,11 @@ try {
         Mode = $(if ($IsRelease) { 'release' } else { 'dev' })
         Version = (Get-Item -LiteralPath $appExe).VersionInfo.ProductVersion
         InstalledAt = (Get-Date -Format s)
+        DataDir = $DataDir
+        RepairTask = $withRepairTask
     } | ConvertTo-Json | Set-Content -LiteralPath $InstallRecord -Encoding UTF8
 
-    if ($NoRepairTask) { Unregister-RepairTask } else { Register-RepairTask }
+    if ($withRepairTask) { Register-RepairTask } else { Unregister-RepairTask }
     Write-Log "Installed PVRBetterOverlay: $runtime\pi_overlay.exe -> $appExe"
     Write-Host "Pimax's original overlay is archived in $OriginalsDir"
     Restart-Overlay

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(PVRBetterOverlay VERSION 0.7.0 LANGUAGES CXX RC)
+project(PVRBetterOverlay VERSION 0.8.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,7 +12,7 @@ set(PD_COMMON_OPTS /W4 /permissive- /EHsc /utf-8 /Zc:__cplusplus /external:W0)
 # Pure math/layout code, no Windows or PVR dependencies, so it can be unit tested.
 add_library(overlay_core STATIC src/layout.cpp src/idle.cpp src/updatecore.cpp src/keyboardlayout.cpp src/pimaxconfig.cpp
     src/fpsmeter.cpp src/windowmatch.cpp src/sim/lmuconvert.cpp src/sim/simcalc.cpp src/sim/trackers.cpp src/sim/simdemo.cpp
-    src/system/pimaxplay.cpp src/system/sysdemo.cpp src/handsfree.cpp)
+    src/system/pimaxplay.cpp src/system/sysdemo.cpp src/handsfree.cpp src/capturesettings.cpp)
 target_include_directories(overlay_core PUBLIC src)
 target_compile_options(overlay_core PRIVATE ${PD_COMMON_OPTS})
 
@@ -31,6 +31,7 @@ add_executable(overlay WIN32
     src/models.cpp
     src/panel.cpp
     src/recorder.cpp
+    src/pimaxcapture.cpp
     src/settingspanel.cpp
     src/audio.cpp
     src/uisurface.cpp
@@ -111,6 +112,17 @@ add_executable(windows_test tests/windows_test.cpp)
 target_link_libraries(windows_test PRIVATE overlay_core)
 target_compile_options(windows_test PRIVATE ${PD_COMMON_OPTS})
 add_test(NAME windows_test COMMAND windows_test)
+add_executable(capture_test tests/capture_test.cpp)
+target_link_libraries(capture_test PRIVATE overlay_core)
+target_compile_options(capture_test PRIVATE ${PD_COMMON_OPTS})
+add_test(NAME capture_test COMMAND capture_test)
+# The laser's clicks and drags, with a fake mouse (Windows types and the PVR headers).
+add_executable(input_test tests/input_test.cpp src/input.cpp src/log.cpp)
+target_include_directories(input_test SYSTEM PRIVATE external/PVR)
+target_compile_definitions(input_test PRIVATE ${PD_COMMON_DEFS})
+target_compile_options(input_test PRIVATE ${PD_COMMON_OPTS})
+target_link_libraries(input_test PRIVATE overlay_core user32 shell32 ole32)
+add_test(NAME input_test COMMAND input_test)
 
 # Presets and the plugin host (WinRT JSON, shared memory): Windows-only like the overlay.
 add_executable(widgets_test tests/widgets_test.cpp src/widgets/presets.cpp src/widgets/pluginhost.cpp src/sim/lmurest.cpp src/log.cpp)

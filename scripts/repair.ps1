@@ -2,7 +2,8 @@
 .SYNOPSIS
   Run by the "PVRBetterOverlay Repair" scheduled task (as SYSTEM: at startup, at logon and every 10
   minutes). If a Pimax Play update has put Pimax's own pi_overlay.exe back, archives that file, keeps it
-  as pi_overlay.pimax.exe and links PVRBetterOverlay in again. Does nothing (and logs nothing) otherwise.
+  as pi_overlay.pimax.exe and links PVRBetterOverlay in again. Does nothing (and logs nothing) otherwise,
+  or while the overlay's "Stay installed" switch is off (auto_repair=0 in its settings.ini).
   Logs to %ProgramData%\PVRBetterOverlay\maintenance.log.
 #>
 $ErrorActionPreference = 'Stop'
@@ -16,6 +17,17 @@ try {
 
     # Ours: fine. Missing: Pimax Play may be updating right now. Unknown: not ours to touch.
     if ((Get-OverlayKind $target) -ne 'Pimax') { return }
+
+    # Switched off in the overlay (Settings > Overlay > Stay installed). Installs from before DataDir was
+    # recorded: a release install's app folder is <DataDir>\app.
+    $dataDir = $record.DataDir
+    if (-not $dataDir -and $record.AppExe -match '\\PVRBetterOverlay\\app\\pi_overlay\.exe$') {
+        $dataDir = Split-Path -Parent (Split-Path -Parent $record.AppExe)
+    }
+    if ($dataDir) {
+        $ini = Join-Path $dataDir 'settings.ini'
+        if ((Test-Path -LiteralPath $ini) -and (Select-String -LiteralPath $ini -Pattern '^\s*auto_repair\s*=\s*0\s*$' -Quiet)) { return }
+    }
 
     # Don't race an update that is still writing files.
     $item = Get-Item -LiteralPath $target

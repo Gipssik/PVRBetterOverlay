@@ -23,10 +23,6 @@ struct Settings {
     AudioDefaults audioRestore;
     bool srgb = true;              // declare desktop pixels as sRGB to the compositor
     bool environment = true;       // draw our environment behind the screens when no game is running
-    int recordFps = 60;            // recording (PimaxToolkit): frame rate
-    int recordBitrateMbps = 30;    // recording: video bitrate
-    bool recordSystemAudio = true; // recording: Windows default output device
-    bool recordMic = true;         // recording: Windows default microphone
     float pointerPitchDeg = 0.0f;  // tilt the laser relative to the controller's forward axis
     float pointerSmoothing = 0.5f; // 0 = raw, closer to 1 = steadier but laggier cursor
     bool updateCheck = true;       // check GitHub for new releases in the background
@@ -35,6 +31,10 @@ struct Settings {
     std::array<std::array<InputCode, 2>, kShortcutCount> shortcuts{};
     bool handsFree = false;        // gaze points, the headset's volume buttons click (Settings > Overlay)
     bool screensToView = false;    // each time the overlay shows, the screens come to where you look
+    // Recording and screenshot settings are Pimax Play's own (capturesettings.h), not kept here.
+    // Whether the "PVRBetterOverlay Repair" task (run as SYSTEM) links the overlay back in after a Pimax Play
+    // update restores Pimax's own. The task reads this key itself (scripts\repair.ps1): keep its name.
+    bool autoRepair = true;
 
     static Settings load(const std::wstring& path);
     void save(const std::wstring& path) const;
