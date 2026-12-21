@@ -285,6 +285,7 @@ private:
     } m_repair;
     float m_tabScroll = 0;   // Settings sidebar
     float m_tipsScroll = 0;  // Settings > Tips
+    float m_notesScroll = 0; // Settings > Updates, the release notes
     AudioDevices m_audio;
     double m_nextAudioRefresh = 0;
     HeadsetVolume m_headsetVolume;

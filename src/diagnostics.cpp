@@ -485,7 +485,13 @@ int runPanelPreview(const std::wstring& outDir) {
     ss.updateTone = 1;
     ss.updateLine = L"Version 0.3.0 is available";
     ss.notesTitle = L"What's new in 0.3.0";
-    ss.updateNotes = {L"What's Changed", L"• Virtual keyboard with latching keys", L"• Updates from GitHub"};
+    ss.updateNotes = {L"What's Changed", L"• Virtual keyboard with latching keys", L"• Updates from GitHub",
+                      L"• Shortcuts, hands-free mode, headset volume buttons, screens to you",
+                      L"• Recording follows Pimax Play, forgiving clicks, minimized windows, optional repair task that "
+                      L"puts the overlay back after a Pimax Play update",
+                      L"• Repo hardening: least-privilege CI, pinned actions, contributor docs",
+                      L"• Bump the actions group with 3 updates", L"New Contributors",
+                      L"• someone made their first contribution", L"• The release notes scroll"};
     ss.handsFree = true;
     ss.screensToView = false;
     ss.autoRepair = true;
@@ -540,6 +546,10 @@ int runPanelPreview(const std::wstring& outDir) {
     ss.tipsScroll = 10000;  // to the end
     saveSettings(L"settings_tips_scrolled");
     ss.tipsScroll = 0;
+    ss.tab = SettingsTab::Updates;
+    ss.notesScroll = 10000;  // to the end
+    saveSettings(L"settings_updates_scrolled");
+    ss.notesScroll = 0;
     ss.tab = SettingsTab::Quality;
     ss.profileModified = true;
     ss.quad = choice(pimax::quadViewsOptions(), 1, true);

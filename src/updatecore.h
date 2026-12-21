@@ -18,7 +18,7 @@ struct Version {
 std::optional<Version> parseVersion(std::string_view text);
 std::string toString(const Version& v);
 
-// GitHub release notes (Markdown, usually from --generate-notes) as a few plain lines for the headset:
+// GitHub release notes (Markdown, usually from --generate-notes) as plain lines for the headset:
 // headings and bullets lose their markup, "by @user in https://..." attributions and the
 // "Full Changelog" link are dropped, blank lines are skipped.
 std::vector<std::wstring> releaseNoteLines(const std::wstring& markdown, size_t maxLines);
