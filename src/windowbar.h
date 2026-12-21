@@ -3,7 +3,8 @@
 // The bar under a window in VR, shown while you point at the window:
 //   [ ⠿  Window title ........ ]  [Pin]  [Settings]  [Remove]
 // Holding the trigger on the title part moves the window. Pin keeps it over games; Settings opens its page in
-// the Windows sheet; Remove takes it out of VR (the app keeps running). Like the other panels, this class only
+// the Windows sheet; Remove takes it out of VR (the app keeps running). While the window is minimized on the
+// PC (it can't update then), a Restore button comes first: it un-minimizes it without taking the focus. Like the other panels, this class only
 // lays out, hit tests and draws; the window host decides what happens.
 
 #include <string>
@@ -12,7 +13,7 @@
 
 namespace pd {
 
-enum class BarElement { None, Grab, Pin, Settings, Remove };
+enum class BarElement { None, Grab, Restore, Pin, Settings, Remove };
 
 class WindowBar {
 public:
@@ -22,6 +23,7 @@ public:
     struct State {
         std::wstring title;
         bool pinned = false;
+        bool minimized = false;
         bool grabbed = false;
         BarElement hover = BarElement::None;
         BarElement pressed = BarElement::None;
@@ -31,7 +33,7 @@ public:
     bool initialize(pvrSessionHandle session, ID3D11Device* device, ID3D11DeviceContext* context);
     void shutdown();
 
-    static BarElement hitTest(float u, float v);
+    static BarElement hitTest(float u, float v, bool minimized);
     bool update(const State& state);
     ID3D11Texture2D* drawPreview(const State& state);
     pvrTextureSwapChain chain() const { return m_surface.chain(); }

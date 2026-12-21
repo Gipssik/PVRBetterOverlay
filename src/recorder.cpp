@@ -3,6 +3,7 @@
 #include <shlobj.h>
 #include <wincodec.h>
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -11,6 +12,7 @@
 #include <winrt/Windows.Foundation.h>
 
 #include "log.h"
+#include "pimaxcapture.h"
 
 namespace pd {
 
@@ -64,17 +66,6 @@ Recorder::~Recorder() {
     if (m_reader.joinable()) m_reader.join();
 }
 
-std::wstring Recorder::outputDir() const {
-    std::wstring dir;
-    PWSTR path = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, KF_FLAG_CREATE, nullptr, &path))) dir = path;
-    CoTaskMemFree(path);
-    if (dir.empty()) dir = L".";
-    dir += L"\\PVRBetterOverlay";
-    CreateDirectoryW(dir.c_str(), nullptr);
-    return dir;
-}
-
 void Recorder::start(const RecorderOptions& options) {
     std::unique_lock lock(m_mutex);
     if (m_state != State::Idle) return;
@@ -82,11 +73,12 @@ void Recorder::start(const RecorderOptions& options) {
     if (m_reader.joinable()) m_reader.join();
     if (m_stopper.joinable()) m_stopper.join();
 
-    std::wstring args = L"record undistorted --output-dir \"" + outputDir() + L"\" --eye RIGHT --fps " +
-                        std::to_wstring(options.fps) + L" --bitrate " + std::to_wstring(options.bitrateMbps) +
-                        L"M --json-status --no-analytics";
-    if (!options.systemAudio) args += L" --no-audio";
-    if (!options.microphone) args += L" --no-mic";
+    if (!ensureFolder(options.capture.recordDir)) {
+        LOG("recorder: no folder to record into (%ls)", options.capture.recordDir.c_str());
+        finish(true);
+        return;
+    }
+    const std::wstring args = recordArguments(options.capture, options.capture.recordDir, options.silent);
 
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE readEnd = nullptr, writeEnd = nullptr;
@@ -217,8 +209,8 @@ uint64_t Recorder::lastFinishedAt(bool* failed) const {
 }
 
 // The mirror frame holds both eyes side by side; each eye's image is pillarboxed with black borders inside
-// its half. Keeps the right half's non-black columns and writes them as a PNG.
-bool cropRightEye(const std::wstring& source, const std::wstring& target) {
+// its half. Keeps the chosen half's non-black columns (or both halves whole) and writes them as PNG or JPEG.
+bool cropEye(const std::wstring& source, const std::wstring& target, const std::wstring& eye, bool jpeg) {
     winrt::com_ptr<IWICImagingFactory> wic;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.put())))) return false;
     winrt::com_ptr<IWICBitmapDecoder> decoder;
@@ -232,45 +224,69 @@ bool cropRightEye(const std::wstring& source, const std::wstring& target) {
     }
     UINT w = 0, h = 0;
     converter->GetSize(&w, &h);
+    if (w < 2 || h < 1) return false;
     const UINT half = w / 2;
     std::vector<BYTE> px(static_cast<size_t>(w) * h * 4);
     if (FAILED(converter->CopyPixels(nullptr, w * 4, static_cast<UINT>(px.size()), px.data()))) return false;
 
-    // Find the content columns of the right half (anything noticeably above black on a few sample rows).
-    auto columnHasContent = [&](UINT x) {
-        for (UINT y = h / 8; y < h; y += h / 8) {
-            const BYTE* p = &px[(static_cast<size_t>(y) * w + x) * 4];
-            if (p[0] + p[1] + p[2] > 24) return true;
-        }
-        return false;
-    };
-    UINT left = half, right = w - 1;
-    while (left < right && !columnHasContent(left)) ++left;
-    while (right > left && !columnHasContent(right)) --right;
-    if (right - left < half / 4) left = half, right = w - 1;  // nothing detected: keep the whole half
+    UINT left = 0, right = w - 1;
+    if (eye != L"both") {
+        // Find the content columns of the half (anything noticeably above black on a few sample rows).
+        auto columnHasContent = [&](UINT x) {
+            for (UINT y = h / 8; y < h; y += std::max(1u, h / 8)) {
+                const BYTE* p = &px[(static_cast<size_t>(y) * w + x) * 4];
+                if (p[0] + p[1] + p[2] > 24) return true;
+            }
+            return false;
+        };
+        const UINT from = eye == L"left" ? 0 : half, to = eye == L"left" ? half - 1 : w - 1;
+        left = from;
+        right = to;
+        while (left < right && !columnHasContent(left)) ++left;
+        while (right > left && !columnHasContent(right)) --right;
+        if (right - left < half / 4) left = from, right = to;  // nothing detected: keep the whole half
+    }
     const UINT cw = right - left + 1;
 
-    std::vector<BYTE> out(static_cast<size_t>(cw) * h * 4);
+    // PNG: 32-bit BGRA, opaque. JPEG: 24-bit BGR (what WIC's JPEG encoder takes).
+    const UINT bpp = jpeg ? 3 : 4;
+    std::vector<BYTE> out(static_cast<size_t>(cw) * h * bpp);
     for (UINT y = 0; y < h; ++y) {
-        std::memcpy(&out[static_cast<size_t>(y) * cw * 4], &px[(static_cast<size_t>(y) * w + left) * 4], cw * 4);
-        for (UINT x = 0; x < cw; ++x) out[(static_cast<size_t>(y) * cw + x) * 4 + 3] = 255;  // opaque
+        for (UINT x = 0; x < cw; ++x) {
+            const BYTE* p = &px[(static_cast<size_t>(y) * w + left + x) * 4];
+            BYTE* q = &out[(static_cast<size_t>(y) * cw + x) * bpp];
+            q[0] = p[0];
+            q[1] = p[1];
+            q[2] = p[2];
+            if (!jpeg) q[3] = 255;
+        }
     }
 
     winrt::com_ptr<IWICStream> stream;
     winrt::com_ptr<IWICBitmapEncoder> encoder;
     winrt::com_ptr<IWICBitmapFrameEncode> outFrame;
+    winrt::com_ptr<IPropertyBag2> options;
     if (FAILED(wic->CreateStream(stream.put())) || FAILED(stream->InitializeFromFilename(target.c_str(), GENERIC_WRITE)) ||
-        FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, encoder.put())) ||
+        FAILED(wic->CreateEncoder(jpeg ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng, nullptr, encoder.put())) ||
         FAILED(encoder->Initialize(stream.get(), WICBitmapEncoderNoCache)) ||
-        FAILED(encoder->CreateNewFrame(outFrame.put(), nullptr)) || FAILED(outFrame->Initialize(nullptr))) {
+        FAILED(encoder->CreateNewFrame(outFrame.put(), options.put()))) {
         return false;
     }
-    WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+    if (jpeg && options) {
+        PROPBAG2 option{};
+        option.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
+        VARIANT value{};
+        value.vt = VT_R4;
+        value.fltVal = 0.95f;
+        options->Write(1, &option, &value);
+    }
+    if (FAILED(outFrame->Initialize(options.get()))) return false;
+    WICPixelFormatGUID format = jpeg ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
     outFrame->SetSize(cw, h);
     outFrame->SetPixelFormat(&format);
-    const bool ok = SUCCEEDED(outFrame->WritePixels(h, cw * 4, static_cast<UINT>(out.size()), out.data())) &&
+    const bool ok = SUCCEEDED(outFrame->WritePixels(h, cw * bpp, static_cast<UINT>(out.size()), out.data())) &&
                     SUCCEEDED(outFrame->Commit()) && SUCCEEDED(encoder->Commit());
-    LOG("screenshot: cropped right eye %ux%u from %ux%u", cw, h, w, h);
+    LOG("screenshot: %ls eye %ux%u from %ux%u as %ls", eye.c_str(), cw, h, w, h, jpeg ? L"JPEG" : L"PNG");
     return ok;
 }
 
@@ -278,28 +294,25 @@ Screenshotter::~Screenshotter() {
     if (m_thread.joinable()) m_thread.join();
 }
 
-void Screenshotter::capture() {
+void Screenshotter::capture(const CaptureSettings& settings) {
     if (m_busy) return;
     if (m_thread.joinable()) m_thread.join();
     m_busy = true;
 
-    std::wstring dir;
-    PWSTR pictures = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, KF_FLAG_CREATE, nullptr, &pictures))) dir = pictures;
-    CoTaskMemFree(pictures);
-    if (dir.empty()) dir = L".";
-    dir += L"\\PVRBetterOverlay";
-    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring dir = settings.screenshotDir;
+    while (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/')) dir.pop_back();
+    const bool jpeg = settings.screenshotFormat == L"jpg";
     SYSTEMTIME t;
     GetLocalTime(&t);
     wchar_t name[64];
-    swprintf(name, 64, L"\\PVRBetterOverlay_%04d%02d%02d_%02d%02d%02d.png", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
-             t.wSecond);
+    swprintf(name, 64, L"\\PVRBetterOverlay_%04d%02d%02d_%02d%02d%02d.%ls", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
+             t.wSecond, jpeg ? L"jpg" : L"png");
     const std::wstring path = dir + name;
+    const std::wstring eye = settings.screenshotEye;
 
-    m_thread = std::thread([this, path] {
+    m_thread = std::thread([this, dir, path, eye, jpeg] {
         // This toolkit build has no "screenshot" command (Pimax Play's code is ahead of it), but it can dump
-        // one frame of the undistorted mirror: both eyes side by side. Crop the right eye out of that.
+        // one frame of the undistorted mirror: both eyes side by side. Crop the chosen eye out of that.
         wchar_t tempRoot[MAX_PATH] = {};
         GetTempPathW(MAX_PATH, tempRoot);
         const std::wstring temp = std::wstring(tempRoot) + L"PVRBetterOverlay-shot-" + std::to_wstring(GetTickCount64());
@@ -307,7 +320,9 @@ void Screenshotter::capture() {
         const std::wstring args = L"mirror undistorted \"" + temp + L"\" 1 --no-analytics";
         LOG("screenshot: PimaxToolkit %ls", args.c_str());
         bool ok = false;
-        if (HANDLE process = launchToolkit(args, nullptr)) {
+        if (!ensureFolder(dir)) {
+            LOG("screenshot: no folder to save into (%ls)", dir.c_str());
+        } else if (HANDLE process = launchToolkit(args, nullptr)) {
             if (WaitForSingleObject(process, 20000) == WAIT_TIMEOUT) {
                 LOG("screenshot: timed out");
                 TerminateProcess(process, 1);
@@ -318,16 +333,25 @@ void Screenshotter::capture() {
             if (find != INVALID_HANDLE_VALUE) {
                 FindClose(find);
                 const std::wstring frame = temp + L"\\" + fd.cFileName;
-                ok = cropRightEye(frame, path);
+                ok = cropEye(frame, path, eye, jpeg);
                 DeleteFileW(frame.c_str());
             }
             LOG("screenshot: %ls", ok ? path.c_str() : L"failed (no frame)");
         }
         RemoveDirectoryW(temp.c_str());
+        if (ok) {
+            std::lock_guard lock(m_mutex);
+            m_lastSaved = path;
+        }
         m_failed = !ok;
         m_finishedAt = GetTickCount64();
         m_busy = false;
     });
+}
+
+std::wstring Screenshotter::lastSavedFile() const {
+    std::lock_guard lock(m_mutex);
+    return m_lastSaved;
 }
 
 uint64_t Screenshotter::lastFinishedAt(bool* failed) const {
