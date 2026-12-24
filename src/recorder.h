@@ -1,10 +1,11 @@
 #pragma once
 
-// Records what you see in the headset by driving Pimax's own recorder, PimaxToolkit.exe (the same tool
-// and command line Pimax Play's capture feature uses):
-//   start: PimaxToolkit record undistorted --output-dir <dir> --eye RIGHT --fps N --bitrate NM --json-status
+// Records what you see in the headset by driving Pimax's own recorder, PimaxToolkit.exe, with the same command
+// line and settings as Pimax Play's Capture page (capturesettings.h):
+//   start: PimaxToolkit record undistorted --output-dir <dir> --eye right --video-aspect 16:9 --fps 60
+//          --bitrate 20000k [--width W --height H] [--no-mic] [--watermark 1] --json-status
 //   stop:  PimaxToolkit record stop   (the recording process then finalizes the MP4 and exits)
-// System audio and the microphone come from the Windows default devices unless disabled.
+// System audio and the microphone come from the Windows default devices.
 // Analytics upload is always turned off (--no-analytics).
 
 #include <windows.h>
@@ -14,13 +15,13 @@
 #include <string>
 #include <thread>
 
+#include "capturesettings.h"
+
 namespace pd {
 
 struct RecorderOptions {
-    int fps = 60;
-    int bitrateMbps = 30;
-    bool systemAudio = true;
-    bool microphone = true;
+    CaptureSettings capture;  // Pimax Play's settings, folders filled in (loadCaptureSettings)
+    bool silent = false;      // no audio at all (test recordings)
 };
 
 class Recorder {
@@ -37,7 +38,6 @@ public:
     std::wstring lastSavedFile() const;
     // Wall-clock tick (GetTickCount64) of the last finished recording; 0 if none. `failed` tells how it ended.
     uint64_t lastFinishedAt(bool* failed = nullptr) const;
-    std::wstring outputDir() const;
 
 private:
     void readerThread(HANDLE process, HANDLE stdoutRead);
@@ -57,17 +57,20 @@ private:
     std::thread m_stopper;
 };
 
-// Crops the right eye out of a side-by-side undistorted mirror frame (PNG) and saves it as PNG.
-bool cropRightEye(const std::wstring& source, const std::wstring& target);
+// Saves one eye ("left", "right") or both ("both") of a side-by-side undistorted mirror frame (PNG) as PNG, or
+// as JPEG when `jpeg`.
+bool cropEye(const std::wstring& source, const std::wstring& target, const std::wstring& eye, bool jpeg);
 
 // One-shot screenshots through the same tool: PimaxToolkit mirror undistorted <temp> 1 dumps one
-// side-by-side frame, then cropRightEye saves the right eye to Pictures\PVRBetterOverlay. (This toolkit build has
-// no "screenshot" command even though Pimax Play's code calls one.)
+// side-by-side frame, then cropEye saves the eye, format and folder Pimax Play's settings say. (This toolkit
+// build has no "screenshot" command even though Pimax Play's code calls one.)
 class Screenshotter {
 public:
     ~Screenshotter();
     bool busy() const { return m_busy; }
-    void capture();
+    // `settings` as loadCaptureSettings fills them (the screenshot folder included).
+    void capture(const CaptureSettings& settings);
+    std::wstring lastSavedFile() const;
     // GetTickCount64() of the last finished capture (0 = none) and whether it failed.
     uint64_t lastFinishedAt(bool* failed = nullptr) const;
 
@@ -75,6 +78,8 @@ private:
     std::atomic<bool> m_busy = false;
     std::atomic<uint64_t> m_finishedAt = 0;
     std::atomic<bool> m_failed = false;
+    mutable std::mutex m_mutex;
+    std::wstring m_lastSaved;
     std::thread m_thread;
 };
 

@@ -102,11 +102,6 @@ Settings Settings::load(const std::wstring& path) {
     s.background = readString(path, L"background_image");
     s.backgroundOn = readBool(path, L"background_on", s.backgroundOn);
     if (const auto clock = readString(path, L"clock"); !clock.empty()) s.clock = clock;
-    s.recordFps = static_cast<int>(readFloat(path, L"record_fps", static_cast<float>(s.recordFps), 15, 120));
-    s.recordBitrateMbps =
-        static_cast<int>(readFloat(path, L"record_bitrate_mbps", static_cast<float>(s.recordBitrateMbps), 5, 100));
-    s.recordSystemAudio = readBool(path, L"record_system_audio", s.recordSystemAudio);
-    s.recordMic = readBool(path, L"record_mic", s.recordMic);
     s.pointerPitchDeg = readFloat(path, L"pointer_pitch_deg", s.pointerPitchDeg, -90.0f, 90.0f);
     s.pointerSmoothing = readFloat(path, L"pointer_smoothing", s.pointerSmoothing, 0.0f, 0.95f);
     if (const auto type = readString(path, L"controller_type"); !type.empty()) s.controllerType = type;
@@ -119,6 +114,7 @@ Settings Settings::load(const std::wstring& path) {
     }
     s.handsFree = readBool(path, L"hands_free", s.handsFree);
     s.screensToView = readBool(path, L"screens_to_view", s.screensToView);
+    s.autoRepair = readBool(path, L"auto_repair", s.autoRepair);
     return s;
 }
 
@@ -138,11 +134,10 @@ void Settings::save(const std::wstring& path) const {
     writeString(path, L"background_image", background);
     writeBool(path, L"background_on", backgroundOn);
     writeString(path, L"clock", clock);
-    writeFloat(path, L"record_fps", static_cast<float>(recordFps));
-    writeFloat(path, L"record_bitrate_mbps", static_cast<float>(recordBitrateMbps));
-    writeBool(path, L"record_system_audio", recordSystemAudio);
-    writeBool(path, L"record_mic", recordMic);
-    WritePrivateProfileStringW(kSection, L"floor_below_eyes_m", nullptr, path.c_str());  // retired key
+    // Retired keys (recording settings are Pimax Play's now).
+    for (const wchar_t* key : {L"floor_below_eyes_m", L"record_fps", L"record_bitrate_mbps", L"record_system_audio", L"record_mic"}) {
+        WritePrivateProfileStringW(kSection, key, nullptr, path.c_str());
+    }
     writeFloat(path, L"pointer_pitch_deg", pointerPitchDeg);
     writeFloat(path, L"pointer_smoothing", pointerSmoothing);
     writeString(path, L"controller_type", controllerType);
@@ -154,6 +149,7 @@ void Settings::save(const std::wstring& path) const {
     }
     writeBool(path, L"hands_free", handsFree);
     writeBool(path, L"screens_to_view", screensToView);
+    writeBool(path, L"auto_repair", autoRepair);
 }
 
 }  // namespace pd

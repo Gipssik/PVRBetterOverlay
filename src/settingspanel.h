@@ -3,12 +3,15 @@
 // The "Settings" sheet that slides up above the toolbar, with its tabs in a sidebar on the left (it scrolls
 // once they don't fit):
 //   Display:   size and distance sliders, curved/flat, environment and its background, recenter, room setup, clock
-//   Overlay:   hands-free mode (gaze and the headset's volume buttons), bringing the screens to you on show
+//   Overlay:   hands-free mode (gaze and the headset's volume buttons), bringing the screens to you on show,
+//              staying installed after Pimax Play updates (the repair task)
 //   Shortcuts: keys, wheel and gamepad buttons for overlay actions (a keyboard key and an alternative each)
 //   Headset:   speaker volume, Pimax brightness and local dimming
 //   Quality: Pimax EVO profile (switch / save / revert / new), render quality, Quad Views, Center Rendering,
 //            Smart Smoothing; plus the profile list and the new-profile name views
 //   Audio:     Windows default output / input devices, and restoring the previous ones
+//   Recording: Pimax Play's capture settings (resolution, aspect, eye, frame rate, bitrate, microphone,
+//              watermark, screenshot eye and format), which recordings and screenshots follow
 //   Updates:   version, GitHub release check, update now / skip, automatic checks
 //   Tips:      how the controllers, the keyboard and the home button work
 // and one page without the sidebar, a game's own Pimax settings (opened from the gear on a game tile).
@@ -31,6 +34,7 @@ enum class SettingsControl {
     TabTips,
     TabOverlay,
     TabShortcuts,
+    TabRecording,
     Close,
     SizeSlider,
     DistanceSlider,
@@ -86,6 +90,17 @@ enum class SettingsControl {
     // Overlay
     HandsFree,
     ScreensToView,
+    AutoRepair,
+    // Recording: choices take an index
+    RecResolution,
+    RecAspect,
+    RecEye,
+    RecFps,
+    RecBitrate,
+    RecMic,
+    RecWatermark,
+    ShotEye,
+    ShotFormat,
     // Shortcuts: index = row * 2 + column (0 keyboard, 1 alternative)
     ShortcutField,
     ShortcutClear,
@@ -97,7 +112,7 @@ struct SettingsHit {
     bool operator==(const SettingsHit&) const = default;
 };
 
-enum class SettingsTab { Display, Overlay, Shortcuts, Headset, Quality, Audio, Updates, Tips, Game };
+enum class SettingsTab { Display, Overlay, Shortcuts, Headset, Quality, Audio, Recording, Updates, Tips, Game };
 enum class QualityView { Main, Profiles, NewProfile };
 
 class SettingsPanel {
@@ -129,6 +144,7 @@ public:
         float tabScroll = 0;  // sidebar, pixels
         float tipsScroll = 0; // Tips page, pixels
         bool viveControllers = false;  // Tips names the wands' buttons
+        float notesScroll = 0; // Updates tab release notes, pixels
         // Display
         bool theater = false;
         float size = 0.5f;  // slider positions 0..1
@@ -216,6 +232,16 @@ public:
         bool handsFreeSupported = true;
         std::wstring handsFreeNote;           // why it can't be used, if it can't
         bool screensToView = false;
+        bool autoRepair = true;
+        bool autoRepairEnabled = true;        // the switch can be used
+        std::wstring autoRepairNote;          // why not, or what it needs
+        // Recording (Pimax Play's capture settings)
+        Choice recResolution, recAspect, recEye, recFps, shotEye, shotFormat;
+        float recBitrate = 0.5f;              // slider position
+        std::wstring recBitrateText;
+        bool recMic = true, recWatermark = false;
+        std::wstring recordingNote;           // where the files go, or why the settings can't be saved
+        bool recordingNoteWarn = false;
         // Shortcuts
         std::vector<ShortcutRow> shortcuts;
         int captureRow = -1, captureColumn = -1;  // waiting for a key / button there
@@ -236,6 +262,8 @@ public:
     static float maxTabScroll();
     // How far the Tips page scrolls (pixels; known once it has been drawn).
     float maxTipsScroll() const { return m_tipsMaxScroll; }
+    // How far the release notes on the Updates tab scroll (pixels; known once drawn).
+    float maxNotesScroll() const { return m_notesMaxScroll; }
     static bool onSidebar(float u, SettingsTab tab);
     static bool isSlider(SettingsControl control);
 
@@ -248,6 +276,7 @@ private:
     void draw(const State& s);
     void drawSidebar(const State& s);
     void drawOverlayTab(const State& s);
+    void drawRecording(const State& s);
     void drawShortcuts(const State& s);
     void drawSlider(float y, SettingsControl control, const wchar_t* label, float value, const std::wstring& text,
                     const State& s, bool enabled = true);
@@ -268,12 +297,13 @@ private:
                         SettingsControl control, const State& s);
 
     UiSurface m_surface;
-    winrt::com_ptr<IDWriteTextFormat> m_tabFormat, m_labelFormat, m_valueFormat, m_buttonFormat, m_noteFormat,
+    winrt::com_ptr<IDWriteTextFormat> m_tabFormat, m_labelFormat, m_valueFormat, m_buttonFormat, m_noteFormat, m_noteRightFormat,
         m_iconFormat, m_listFormat, m_titleFormat, m_paraFormat, m_headFormat, m_choiceFormat, m_fieldFormat, m_closeIconFormat,
         m_sideFormat, m_sideIconFormat, m_smallIconFormat, m_columnFormat;
     State m_drawn;
     bool m_hasImage = false;
     float m_tipsMaxScroll = 0;
+    float m_notesMaxScroll = 0;
 };
 
 }  // namespace pd

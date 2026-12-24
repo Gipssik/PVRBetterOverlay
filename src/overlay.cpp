@@ -6,11 +6,17 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
 
 #include <shellapi.h>
+#include <shlobj.h>
+
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Foundation.h>
 
 #include "log.h"
 #include "pimaxconfig.h"
@@ -89,6 +95,7 @@ Overlay::~Overlay() {
     m_windows.shutdown();
     m_notice.shutdown();
     m_windowGroup.eye.shutdown();
+    m_captureWatch.stop();
     m_inputs.stop();
     m_hud.shutdown();
     m_hudGroup.eye.shutdown();
@@ -170,6 +177,7 @@ bool Overlay::initialize() {
     } catch (const winrt::hresult_error& e) {
         LOG("panel init failed 0x%08lx", static_cast<unsigned long>(e.code()));
     }
+    m_captureWatch.start();
     return true;
 }
 
@@ -917,6 +925,7 @@ void Overlay::openSheet(Sheet sheet) {
 void Overlay::setSettingsTab(SettingsTab tab) {
     if (tab != m_settingsTab) setQualityView(QualityView::Main);
     if (tab != SettingsTab::Shortcuts) stopShortcutCapture();
+    if (tab == SettingsTab::Updates && tab != m_settingsTab) m_notesScroll = 0;  // notes open at the top
     m_settingsTab = tab;
     switch (tab) {
         case SettingsTab::Headset:
@@ -925,7 +934,174 @@ void Overlay::setSettingsTab(SettingsTab tab) {
             break;
         case SettingsTab::Quality: m_quality.refresh(); break;
         case SettingsTab::Audio: m_audio.refresh(); break;
+        case SettingsTab::Recording: refreshCaptureSettings(); break;
+        case SettingsTab::Overlay: refreshRepairInfo(); break;
         default: break;
+    }
+}
+
+// ---- Recording (Pimax Play's capture settings) and the repair task ----------------------------------------
+
+namespace {
+struct Option {
+    const wchar_t* value;
+    const wchar_t* label;
+};
+constexpr Option kResolutions[] = {{L"auto", L"Auto"}, {L"1080p", L"1080p"}, {L"1440p", L"1440p"}, {L"2160p", L"4K"}};
+constexpr Option kAspects[] = {{L"original", L"Original"}, {L"16:9", L"16:9"}, {L"21:9", L"21:9"}, {L"9:16", L"9:16"}};
+constexpr Option kEyes[] = {{L"left", L"Left eye"}, {L"right", L"Right eye"}, {L"both", L"Both eyes"}};
+constexpr Option kFrameRates[] = {{L"30", L"30 FPS"}, {L"60", L"60 FPS"}};
+constexpr Option kShotFormats[] = {{L"png", L"PNG"}, {L"jpg", L"JPEG"}};
+constexpr int kMinBitrate = 5, kMaxBitrate = 50;
+
+template <size_t N>
+SettingsPanel::Choice choiceOf(const Option (&options)[N], const std::wstring& value) {
+    SettingsPanel::Choice c;
+    for (size_t i = 0; i < N; ++i) {
+        c.labels.push_back(options[i].label);
+        if (value == options[i].value) c.selected = static_cast<int>(i);
+    }
+    return c;
+}
+
+template <size_t N>
+const wchar_t* optionAt(const Option (&options)[N], int index) {
+    return index >= 0 && index < static_cast<int>(N) ? options[index].value : nullptr;
+}
+
+// "C:\Users\me\Videos\PimaxEVO\Recordings" -> "Videos\PimaxEVO\Recordings".
+std::wstring shortFolder(const std::wstring& path) {
+    PWSTR videos = nullptr;
+    std::wstring prefix;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, KF_FLAG_DEFAULT, nullptr, &videos))) prefix = videos;
+    CoTaskMemFree(videos);
+    if (!prefix.empty() && path.size() > prefix.size() && _wcsnicmp(path.c_str(), prefix.c_str(), prefix.size()) == 0) {
+        return L"Videos" + path.substr(prefix.size());
+    }
+    return path;
+}
+
+std::string utf8Json(const wchar_t* value) { return jsonString(value); }
+}  // namespace
+
+void Overlay::refreshCaptureSettings() {
+    CaptureSettings fresh;
+    const bool found = loadCaptureSettings(fresh);
+    // Without Play's file, changes made here last until the overlay restarts.
+    if (found || !m_captureLoaded) m_capture = fresh;
+    m_captureLoaded = true;
+    m_captureFound = found;
+}
+
+CaptureSettings Overlay::captureSettings() {
+    refreshCaptureSettings();
+    return m_capture;
+}
+
+void Overlay::changeCapture(const char* key, const std::string& rawValue) {
+    m_captureSaveFailed = m_captureFound && !saveCaptureSetting(key, rawValue);
+}
+
+void Overlay::activateRecordingSetting(const SettingsHit& hit) {
+    auto pick = [&](auto& options, std::wstring& field, const char* key) {
+        if (const wchar_t* v = optionAt(options, hit.index); v && field != v) {
+            field = v;
+            changeCapture(key, utf8Json(v));
+        }
+    };
+    switch (hit.control) {
+        case SettingsControl::RecResolution: pick(kResolutions, m_capture.resolution, "videoRes"); break;
+        case SettingsControl::RecAspect: pick(kAspects, m_capture.aspect, "videoAspect"); break;
+        case SettingsControl::RecEye: pick(kEyes, m_capture.eye, "videoEyeMode"); break;
+        case SettingsControl::RecFps:
+            if (const wchar_t* v = optionAt(kFrameRates, hit.index)) {
+                const int fps = *normalizeFps(v);
+                if (fps != m_capture.fps) {
+                    m_capture.fps = fps;
+                    changeCapture("videoRecordFps", utf8Json(v));  // Play keeps it as a string
+                }
+            }
+            break;
+        case SettingsControl::RecMic:
+            m_capture.mic = !m_capture.mic;
+            changeCapture("videoIncludeMicAudio", m_capture.mic ? "true" : "false");
+            break;
+        case SettingsControl::RecWatermark:
+            m_capture.watermark = !m_capture.watermark;
+            changeCapture("videoRecordWatermark", m_capture.watermark ? "true" : "false");
+            break;
+        case SettingsControl::ShotEye: pick(kEyes, m_capture.screenshotEye, "screenshotViewport"); break;
+        case SettingsControl::ShotFormat: pick(kShotFormats, m_capture.screenshotFormat, "screenshotFormat"); break;
+        default: break;
+    }
+}
+
+void Overlay::setRecordBitrate(float sliderValue) {
+    m_capture.bitrateMbps = kMinBitrate + static_cast<int>(std::lround(sliderValue * (kMaxBitrate - kMinBitrate)));
+}
+
+void Overlay::fillRecordingState(SettingsPanel::State& s) const {
+    s.recResolution = choiceOf(kResolutions, m_capture.resolution);
+    s.recAspect = choiceOf(kAspects, m_capture.aspect);
+    s.recEye = choiceOf(kEyes, m_capture.eye);
+    s.recFps = choiceOf(kFrameRates, m_capture.fps == 30 ? L"30" : L"60");
+    s.recBitrate = static_cast<float>(m_capture.bitrateMbps - kMinBitrate) / (kMaxBitrate - kMinBitrate);
+    s.recBitrateText = std::to_wstring(m_capture.bitrateMbps) + L" Mbps";
+    s.recMic = m_capture.mic;
+    s.recWatermark = m_capture.watermark;
+    s.shotEye = choiceOf(kEyes, m_capture.screenshotEye);
+    s.shotFormat = choiceOf(kShotFormats, m_capture.screenshotFormat);
+    if (!m_captureFound) {
+        s.recordingNote = L"Pimax Play's settings not found: changes last until restart";
+        s.recordingNoteWarn = true;
+    } else if (m_captureSaveFailed) {
+        s.recordingNote = L"Couldn't save to Pimax Play's settings";
+        s.recordingNoteWarn = true;
+    } else {
+        s.recordingNote = L"Shared with Pimax Play (read when it starts) \u00B7 " + shortFolder(m_capture.recordDir);
+    }
+}
+
+// What the repair task can do, from what install.ps1 left in %ProgramData%\PVRBetterOverlay (readable by users).
+void Overlay::refreshRepairInfo() {
+    m_repair = {};
+    wchar_t programData[MAX_PATH] = {};
+    if (!GetEnvironmentVariableW(L"ProgramData", programData, MAX_PATH)) return;
+    const std::wstring dir = std::wstring(programData) + L"\\PVRBetterOverlay";
+    std::string text;
+    if (FILE* f = _wfsopen((dir + L"\\install.json").c_str(), L"rb", _SH_DENYNO)) {
+        char buf[4096];
+        for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+        fclose(f);
+    }
+    if (text.compare(0, 3, "\xEF\xBB\xBF") == 0) text.erase(0, 3);
+    winrt::Windows::Data::Json::JsonObject record{nullptr};
+    if (text.empty() || !winrt::Windows::Data::Json::JsonObject::TryParse(winrt::to_hstring(text), record)) return;
+    m_repair.installed = true;
+    // Installs before this setting existed always registered the task.
+    m_repair.task = !record.HasKey(L"RepairTask") ||
+                    record.GetNamedValue(L"RepairTask").ValueType() != winrt::Windows::Data::Json::JsonValueType::Boolean ||
+                    record.GetNamedBoolean(L"RepairTask");
+    std::string script;
+    if (FILE* f = _wfsopen((dir + L"\\repair.ps1").c_str(), L"rb", _SH_DENYNO)) {
+        char buf[4096];
+        for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) script.append(buf, n);
+        fclose(f);
+    }
+    m_repair.followsSwitch = script.find("auto_repair") != std::string::npos;
+}
+
+void Overlay::fillRepairState(SettingsPanel::State& s) const {
+    s.autoRepair = m_settings.autoRepair;
+    s.autoRepairEnabled = m_repair.installed && m_repair.task;
+    if (!m_repair.installed) {
+        s.autoRepairNote = L"Not installed with install.cmd, so there's no repair task.";
+    } else if (!m_repair.task) {
+        s.autoRepairNote = L"The repair task was left out at install. Run install.cmd again to add it.";
+    } else if (!m_repair.followsSwitch && !m_settings.autoRepair) {
+        // A missing auto_repair reads as on (and is written at start), which is what a task from before the switch
+        // does anyway; only turning it off needs the newer task, and its script is admin-only.
+        s.autoRepairNote = L"The installed repair task is from before this switch and still repairs: run install.cmd from this version once.";
     }
 }
 
@@ -1671,10 +1847,7 @@ void Overlay::toggleRecording() {
         m_pendingRecord.reset();  // pressed again before it started
     } else if (state == Recorder::State::Idle) {
         RecorderOptions options;
-        options.fps = m_settings.recordFps;
-        options.bitrateMbps = m_settings.recordBitrateMbps;
-        options.systemAudio = m_settings.recordSystemAudio;
-        options.microphone = m_settings.recordMic;
+        options.capture = captureSettings();  // Pimax Play's Capture settings, read fresh each time
         requestRecording(options);
     } else if (state == Recorder::State::Recording || state == Recorder::State::Starting) {
         m_recorder.stop();
@@ -1705,7 +1878,7 @@ void Overlay::startPendingCapture(double now) {
     if (m_recordModeFrames <= kSettleFrames) LOG("capture: starting without the eye buffer settled (%d frames)", m_recordModeFrames);
     if (m_pendingShot) {
         m_pendingShot = false;
-        m_screenshot.capture();
+        m_screenshot.capture(captureSettings());
     }
     if (m_pendingRecord) {
         m_recorder.start(*m_pendingRecord);
@@ -1900,10 +2073,12 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
                         if (std::fabs(q - m_quality.game().renderRate) > 0.001f) m_quality.setGameRenderRate(q);
                         break;
                     }
+                    case SettingsControl::RecBitrate: setRecordBitrate(value); break;  // saved on release
                     default: break;
                 }
             }
             if (r.triggerReleased || !r.pressed) {
+                if (c == SettingsControl::RecBitrate) changeCapture("videoRecordBitrate", std::to_string(m_capture.bitrateMbps));
                 const bool stillOn = r.onPanel && r.panelId == kSheetId &&
                                      m_settingsPanel.hitTest(r.panelU, r.panelV, settingsState()) == m_sheetPressed;
                 if (stillOn && !isSlider) activateSetting(m_sheetPressed, head, now);
@@ -1973,6 +2148,18 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
             }
         }
         if (scroll != 0) m_tipsScroll = std::clamp(m_tipsScroll + scroll, 0.0f, m_settingsPanel.maxTipsScroll());
+    }
+    // ...the release notes on the Updates tab...
+    if (settingsOpen && m_settingsTab == SettingsTab::Updates) {
+        float scroll = 0;
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.onPanel && r.panelId == kSheetId && !SettingsPanel::onSidebar(r.panelU, m_settingsTab)) {
+                const float y = input.JoyStick[h].y;
+                if (std::fabs(y) > 0.2f) scroll -= y * 1000.0f * dt;
+            }
+        }
+        if (scroll != 0) m_notesScroll = std::clamp(m_notesScroll + scroll, 0.0f, m_settingsPanel.maxNotesScroll());
     }
     // ...and the profile list.
     if (settingsOpen && m_settingsTab == SettingsTab::Quality && m_qualityView == QualityView::Profiles) {
@@ -2060,6 +2247,20 @@ void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, doub
         case SettingsControl::TabTips: setSettingsTab(SettingsTab::Tips); break;
         case SettingsControl::TabOverlay: setSettingsTab(SettingsTab::Overlay); break;
         case SettingsControl::TabShortcuts: setSettingsTab(SettingsTab::Shortcuts); break;
+        case SettingsControl::TabRecording: setSettingsTab(SettingsTab::Recording); break;
+        case SettingsControl::RecResolution:
+        case SettingsControl::RecAspect:
+        case SettingsControl::RecEye:
+        case SettingsControl::RecFps:
+        case SettingsControl::RecMic:
+        case SettingsControl::RecWatermark:
+        case SettingsControl::ShotEye:
+        case SettingsControl::ShotFormat: activateRecordingSetting(hit); break;
+        case SettingsControl::AutoRepair:
+            m_settings.autoRepair = !m_settings.autoRepair;
+            m_settings.save(m_settingsPath);
+            LOG("repair after Pimax Play updates %s", m_settings.autoRepair ? "on" : "off");
+            break;
         case SettingsControl::HandsFree:
             m_settings.handsFree = !m_settings.handsFree;
             m_settings.save(m_settingsPath);
@@ -2340,8 +2541,11 @@ SettingsPanel::State Overlay::settingsState() const {
     s.tab = m_settingsTab;
     s.tabScroll = m_tabScroll;
     s.tipsScroll = m_tipsScroll;
+    s.notesScroll = m_notesScroll;
     s.handsFree = m_settings.handsFree;
     s.screensToView = m_settings.screensToView;
+    if (m_settingsTab == SettingsTab::Overlay) fillRepairState(s);
+    if (m_settingsTab == SettingsTab::Recording) fillRecordingState(s);
     if (m_settingsTab == SettingsTab::Shortcuts) {
         std::wstring missing;
         for (size_t i = 0; i < kShortcutCount; ++i) {
@@ -2720,8 +2924,8 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
     if (cmd == "record-test") {
         if (m_recorder.state() != Recorder::State::Idle || m_pendingRecord) return;
         RecorderOptions silent;
-        silent.systemAudio = false;
-        silent.microphone = false;
+        silent.capture = captureSettings();
+        silent.silent = true;
         requestRecording(silent);
         m_testRecordStopAt = now + 5.5;
     } else if (cmd == "screenshot") {
@@ -2800,6 +3004,7 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
                        : arg == "tips"    ? SettingsTab::Tips
                        : arg == "overlay"   ? SettingsTab::Overlay
                        : arg == "shortcuts" ? SettingsTab::Shortcuts
+                       : arg == "recording" ? SettingsTab::Recording
                                           : SettingsTab::Display);
     } else if (cmd == "shortcuts-demo") {
         m_devShortcutsDemo = on;
@@ -3447,9 +3652,10 @@ int Overlay::run() {
 
         // While recording or taking a screenshot (or about to), draw everything into our own eye buffers:
         // Pimax's undistorted mirror (which both capture from) misplaces quad layers. See the capture rule in
-        // overlay.h.
-        const bool captureActive =
-            m_recorder.state() != Recorder::State::Idle || m_screenshot.busy() || m_pendingShot || m_pendingRecord.has_value();
+        // overlay.h. The same while Pimax Play records, keeps an instant replay or takes a screenshot: it runs
+        // PimaxToolkit on that mirror too.
+        const bool captureActive = m_recorder.state() != Recorder::State::Idle || m_screenshot.busy() || m_pendingShot ||
+                                   m_pendingRecord.has_value() || m_captureWatch.active();
         const bool recordMode = captureActive && ensureContentLayer();
         if (recordMode != m_recordMode) {
             LOG("record mode %s", recordMode ? "on (screens drawn in eye buffer)" : "off (quad layers)");

@@ -33,7 +33,8 @@ like the original, draws it over games and sends the home button to it.
   Center Rendering, Smart Smoothing and half frame rate.
 - **Theater mode**: just the primary screen, big and far away, with dimmed scenery.
 - **Passthrough**: Pimax's camera view behind your screens.
-- **Screenshot and Record**: PNG / MP4 of the headset view, with system audio and microphone.
+- **Screenshot and Record**: PNG / JPEG / MP4 of the headset view, with system audio and microphone, using
+  Pimax Play's own capture settings (resolution, frame rate, bitrate...), which Settings > Recording edits too.
 - **Pimax settings and EVO profiles in the headset**: brightness, local dimming, render quality, Quad
   Views, Center Rendering, Smart Smoothing; switch, save, revert, create and delete Pimax EVO profiles
   without taking the headset off.
@@ -80,10 +81,12 @@ like the original, draws it over games and sends the home button to it.
 | ![Settings sheet, Quality tab](docs/screenshots/quality.jpg) | ![The profile list with delete buttons](docs/screenshots/profiles.jpg) |
 | **New profile, named on the virtual keyboard** | **Headset: volume, brightness, local dimming** |
 | ![New profile name typed on the virtual keyboard, with game-name suggestions](docs/screenshots/new-profile.jpg) | ![Settings sheet, Headset tab](docs/screenshots/headset-settings.jpg) |
-| **Shortcuts: a key and a wheel, button box or gamepad button per action** | **Overlay: hands-free mode, screens to you** |
-| ![Settings sheet, Shortcuts tab: show / hide overlay on Ctrl+Alt+O and a wheel button, recenter on F12 and another wheel button](docs/screenshots/shortcuts.jpg) | ![Settings sheet, Overlay tab: hands-free mode and screens to you](docs/screenshots/overlay-settings.jpg) |
+| **Shortcuts: a key and a wheel, button box or gamepad button per action** | **Overlay: hands-free mode, screens to you, stay installed** |
+| ![Settings sheet, Shortcuts tab: show / hide overlay on Ctrl+Alt+O and a wheel button, recenter on F12 and another wheel button](docs/screenshots/shortcuts.jpg) | ![Settings sheet, Overlay tab: hands-free mode, screens to you and stay installed](docs/screenshots/overlay-settings.jpg) |
 | **Hands-free: both volume buttons held, the ring fills** | **The headset volume, shown when it changes** |
 | ![The hands-free ring in the middle of the view: the inner ring is full, the outer one fills](docs/screenshots/hands-free.jpg) | ![The volume indicator over the screens: 60%](docs/screenshots/volume.jpg) |
+| **Recording: Pimax Play's capture settings, shared with Play** | **A window minimized on the PC keeps its last image** |
+| ![Settings sheet, Recording tab: resolution, aspect ratio, eye, frame rate, bitrate, microphone, watermark, screenshot eye and image format](docs/screenshots/recording-settings.jpg) | ![A chat window in VR, dimmed, with a card: Minimized on the PC, not updating until it's restored](docs/screenshots/window-minimized.jpg) |
 | **Display settings** | **Theater mode** |
 | ![Settings sheet, Display tab](docs/screenshots/settings.jpg) | ![Theater mode: one large screen, dimmed scenery](docs/screenshots/theater.jpg) |
 | **Sim racing widgets in Le Mans Ultimate: radar, lap times, fuel, tyres, damage** | **Relative and standings by the A-pillar** |
@@ -109,9 +112,13 @@ What the installer does:
   Pimax original it sees (by SHA-256) in `%ProgramData%\PVRBetterOverlay\originals`, which is never
   cleaned up automatically. It refuses to touch any file it doesn't recognize as either PVRBetterOverlay
   or Pimax's overlay;
-- registers a small scheduled task, **PVRBetterOverlay Repair** (runs as SYSTEM at startup, at logon and
-  every 10 minutes): if a Pimax Play update puts Pimax's own overlay back, the task archives that new
-  original and links PVRBetterOverlay in again. Its log is `%ProgramData%\PVRBetterOverlay\maintenance.log`.
+- asks whether to register a small scheduled task, **PVRBetterOverlay Repair** (runs as SYSTEM at startup,
+  at logon and every 10 minutes): if a Pimax Play update puts Pimax's own overlay back, the task archives
+  that new original and links PVRBetterOverlay in again. Its log is
+  `%ProgramData%\PVRBetterOverlay\maintenance.log`. Settings > Overlay > **Stay installed** pauses it from
+  the headset; a task installed with 0.7.0 or earlier keeps repairing until `install.cmd` from a newer release
+  has run once (its script is admin-only), which only matters for turning it off. Answering *n* at install
+  leaves the task out altogether.
 
 **Updating:** the overlay checks GitHub for new releases in the background (shortly after it starts, then
 every 6 hours; turn it off in Settings > Updates). When one is out, the Settings button gets a blue dot and
@@ -151,6 +158,12 @@ Prefer PowerShell? `install.ps1` / `uninstall.ps1` in an administrator PowerShel
 
 The hand that last pulled its trigger drives the cursor. Moving the physical mouse hands the cursor back
 to it (the laser dims); the controller takes over again when you turn it more than ~4° or click with it.
+
+Clicks forgive a moving hand: a click lands where the laser pointed before the trigger pull turned the
+controller, and the cursor holds still while the trigger is down until the hand turns past ~1.5° (~5° in the
+first quarter second, so a quick tap is always a click). Past that it's a drag from where you pressed, dropped
+where the laser pointed before you let go. A second click within the double-click time and ~1.5° of the first
+lands on the same spot. The overlay's own buttons use the same aim from before the pull and the release.
 The screens come back automatically when a game exits.
 
 In hands-free mode a dot shows where you look while the controllers lie still (for 5 s, or right away once the
@@ -203,7 +216,12 @@ batteries under it (as Pimax Play reports them, while it runs).
     physical mouse or press Alt+Tab.
 - **Passthrough**: the camera view behind the screens. In a game it replaces the game's view while the
   overlay is shown; hiding the overlay brings the game back.
-- **Screenshot**: right-eye PNG to `Pictures\PVRBetterOverlay`. **Record**: MP4 to `Videos\PVRBetterOverlay`.
+- **Screenshot** and **Record** follow Pimax Play's capture settings, shared with Play's Capture page and
+  editable in Settings > **Recording**: resolution (Auto, 1080p, 1440p, 4K), aspect ratio, eye, 30 / 60 FPS,
+  bitrate, microphone, the "Pimax EVO" watermark, and the screenshot's eye and format (PNG / JPEG). Files go
+  to Play's folders (by default `Videos\PimaxEVO\Recordings` and `Videos\PimaxEVO\VRScreenshot`).
+  Recordings, instant replays and screenshots started from Pimax Play itself get the same treatment for
+  windows, screens and widgets as the overlay's own (see the mirror workaround below).
 - **Calibrate**: opens Pimax's room setup (PVRGuardian). Its first screen has **Quick mode** (stand / sit,
   area size, touch the floor) and Custom mode.
 - **Windows**: desktop windows shown in VR on their own. *Add a window* lists the windows open on the PC, also an
@@ -215,6 +233,10 @@ batteries under it (as Pimax Play reports them, while it runs).
   - **Stays**: *In place* (relative to where you last recentered, like the screens) or *With your head*;
   - **Opacity**, **Reset position**, **Show on desktop** (restores it and brings it to the front) and **Remove
     from VR** (the app keeps running).
+
+  A window minimized on the PC can't be captured (Windows stops drawing it), so in VR it keeps its last
+  picture, dimmed, with *Minimized on the PC*; the **Restore** button on its bar brings it back on the
+  desktop without taking the focus. A window that's only covered by others keeps updating.
 
   While the overlay is shown, a window in VR works like a screen: the laser moves the Windows cursor over it,
   the trigger clicks, B right-clicks and the stick scrolls; it's brought to the front on the desktop first,
@@ -283,16 +305,15 @@ log is `overlay.log` in the same folder; please attach it to bug reports.
 | `pointer_pitch_deg` | 0 | tilt the laser if pointing feels off |
 | `controller_type` | auto | `crystal`, `index` or `vive` to override what the Pimax runtime reports (needs an overlay restart) |
 | `pointer_smoothing` | 0.5 | 0 = raw, higher = steadier cursor |
-| `record_fps` | 60 | recording frame rate |
-| `record_bitrate_mbps` | 30 | recording video bitrate |
-| `record_system_audio` | 1 | record the Windows default output |
-| `record_mic` | 1 | record the Windows default microphone |
 | `audio_restore_*` | — | the Windows audio defaults to restore (only present after a change from the overlay) |
 | `update_check` | 1 | check GitHub for new releases in the background |
 | `update_skipped` | — | the release version "Skip this version" was pressed for |
 | `hands_free` | 0 | hands-free mode (gaze and the headset's volume buttons) |
 | `screens_to_view` | 0 | the screens come to where you look each time the overlay shows |
+| `auto_repair` | 1 | the repair task puts PVRBetterOverlay back after Pimax Play updates (0 = it leaves Pimax's overlay) |
 | `shortcut_*` / `shortcut_*_alt` | — | the shortcuts (set them in Settings > Shortcuts) |
+
+Recording and screenshot settings aren't here: they're Pimax Play's (`%APPDATA%\PimaxClient\config.json`).
 
 The windows shown in VR (which ones, where, pinned, opacity) are in `windows.json` in the same folder.
 Widget presets, plugins and racing data (best laps, fuel per lap) are in the same folder, under
@@ -309,6 +330,13 @@ The screen-off timeout is Pimax's own setting (`screen_off_timeout_second` in
   downloading game covers and the update check (`api.github.com`, every 6 hours; Settings > Updates turns
   it off).
 - Text is slightly softer **while recording** (see the mirror workaround below); normal use is unaffected.
+- **Recordings can't be sharper than Pimax's mirror**: the undistorted view PimaxToolkit records is 2880x1440
+  (1440x1440 per eye, of which about 1198x1440 is picture), whatever Pimax Play or the overlay ask for. 16:9
+  crops 1198x672 of it, so 1440p and 4K are scaled up from that, and so are Pimax Play's own recordings;
+  *Original* keeps the most picture (1198x1440).
+- **Pimax Play reads its capture settings when it starts**: a change made in Settings > Recording applies to
+  the overlay's recordings at once and to Pimax Play's after it restarts. Changing a capture setting in Pimax
+  Play while it runs writes back all of its own (the overlay shows those from then on).
 - Not replicated from Pimax's overlay: the rest of its in-headset Pimax settings menu (FOV, color, IPD and
   the like; the common settings are in Settings > Headset / Quality), the gamepad-emulation mode,
   Pimax notifications, and the play-area boundary for native PVR / OpenXR apps (SteamVR games still get
@@ -331,7 +359,8 @@ git clone --recurse-submodules https://github.com/Gipssik/PVRBetterOverlay.git
 cd PVRBetterOverlay
 scripts\deploy.ps1          # build + tests, copies the exe to bin\ (no admin)
 scripts\install.ps1         # once, as administrator: archives Pimax's overlay and links bin\pi_overlay.exe in
-                            # (-NoRepairTask: without the scheduled task that re-links after Pimax Play updates)
+                            # (-NoRepairTask: without the scheduled task that re-links after Pimax Play updates;
+                            #  install.cmd asks instead)
 scripts\deploy.ps1          # later iterations: rebuild and hot-restart the overlay
 scripts\uninstall.ps1       # as administrator: restore Pimax's overlay
 scripts\package.ps1         # release zip in dist\ (CI does this for tags)
@@ -361,6 +390,8 @@ build\Release\pi_overlay.exe --games <file>                # Pimax's game librar
 build\Release\pi_overlay.exe --service-probe <file>        # raw Pimax service values the settings use (read-only)
 build\Release\pi_overlay.exe --quality-test <file>         # live EVO profile round trip with a throwaway profile
 build\Release\pi_overlay.exe --extract-frames <mp4> <dir>  # frames from a recording
+build\Release\pi_overlay.exe --capture-settings [seconds] # Pimax Play's capture settings, the record command,
+                                                          # and whether Play is capturing (logged, read-only)
 build\Release\pi_overlay.exe --check-update                # ask GitHub for the latest release (logged)
 build\Release\pi_overlay.exe --update-now                  # install it (release installs only)
 ```
@@ -442,12 +473,18 @@ layers), from a mipmapped copy so big windows drawn small don't shimmer.
   `%LOCALAPPDATA%\PVRBetterOverlay\pimax-backup` (the last 10 are kept), and it logs every write.
   Reading a game's settings through the service saves a full copy of the global settings for a game that
   has none, so such games are shown with the global values and only written when changed.
-- **Recording** runs `Runtime\PimaxToolkit.exe record undistorted --eye RIGHT ...`, the recorder behind
-  Pimax Play's capture feature: undistorted right-eye view of everything in the headset plus system audio
-  and microphone. Stopping sends `PimaxToolkit record stop` and waits for the MP4 to be finalized.
+- **Recording** runs `Runtime\PimaxToolkit.exe record undistorted --output-dir <dir> --eye right
+  --video-aspect 16:9 --fps 60 --bitrate 20000k [--width 3840 --height 2160] [--no-mic] [--watermark 1]`, the
+  recorder behind Pimax Play's capture feature, with the same arguments Play builds from its settings
+  (`videoRes`, `videoAspect`, `videoEyeMode`, `videoRecordFps`, `videoRecordBitrate`, `videoIncludeMicAudio`,
+  `videoRecordWatermark`, `evoRecordStoragePath` in `%APPDATA%\PimaxClient\config.json`). Settings >
+  Recording writes those keys back in place (only the changed value; the file is replaced in one step, as
+  Play's own store does). Play's open Capture page shows a change the next time it's opened. Stopping sends
+  `PimaxToolkit record stop` and waits for the MP4 to be finalized.
 - **Screenshots**: this toolkit build has no `screenshot` command (Pimax Play's code calls one that isn't
   there), so the overlay runs `PimaxToolkit mirror undistorted <temp> 1` (one side-by-side 2880x1440
-  frame) and crops the right eye.
+  frame) and keeps the eye Play's `screenshotViewport` says, as `screenshotFormat` (PNG or JPEG), in
+  `evoScreenshotStoragePath`.
 - **Pimax mirror bug workaround:** the runtime's undistorted mirror (what the toolkit captures) draws
   rotated quad layers in the wrong place. While recording or taking a screenshot, the overlay draws the
   screens and panels into its own full-resolution eye buffer ("record mode") instead, which the mirror

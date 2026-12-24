@@ -154,7 +154,7 @@ protocol header for C and C++ is `sdk/include/pvrbo_plugin.h`.
 | `id` | yes | 1-64 characters: `a-z A-Z 0-9 . _ -`. Unique; also the install folder name. `builtin*` is reserved. |
 | `name`, `version`, `author`, `description` | no | shown on the Plugins sheet and the plugin's About tab |
 | `protocol` | no | `1` (the only version so far) |
-| `run.exe` | yes | the program: a path inside the plugin folder (`bin/plugin.exe`), or a program on `PATH` (`pythonw.exe`, `node.exe`). `..` isn't allowed. |
+| `run.exe` | yes | the program: a path inside the plugin folder (`bin/plugin.exe`), or else a program on `PATH` (`pythonw.exe`, `node.exe`) or a full path. `..` isn't allowed. Whatever it names runs with your rights; `overlay.log` records the full path of the program each time it starts. |
 | `run.args` | no | arguments, before the ones the overlay adds |
 | `widgets[].id` | yes | unique within the plugin; part of the shared-memory name and of presets |
 | `widgets[].name`, `description` | no | shown in the Widgets tab |

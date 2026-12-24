@@ -7,16 +7,20 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Builds of pull requests and main only read the repository. Only the release job below, which runs
+# for a v* tag, gets a token that can write.
 permissions:
-  contents: write  # tag builds create a draft release
+  contents: read
 
 jobs:
+  # The ruleset on main requires a check with this job's name: keep it "build".
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Configure
         run: cmake -S . -B build -A x64
@@ -35,23 +39,48 @@ jobs:
           if ("v$version" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match CMake version $version" }
 
       - name: Package
-        id: package
         shell: pwsh
         run: scripts/package.ps1
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: PVRBetterOverlay
+          if-no-files-found: error
           path: |
             dist/*.zip
             dist/pi_overlay.exe
             dist/pi_overlay.exe.sha256
 
-      # A tag creates a draft release with the zip and the updater's assets (pi_overlay.exe + .sha256)
-      # attached; review it and press Publish on GitHub. Installed overlays only see published releases.
+  # A tag creates a draft release with the zip and the updater's assets (pi_overlay.exe + .sha256)
+  # attached; review it and press Publish on GitHub. Installed overlays only see published releases.
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # create the draft release
+      id-token: write      # sign the provenance attestation
+      attestations: write  # store it
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: PVRBetterOverlay
+          path: dist
+
+      # Lets anyone check that a download was built by this workflow from this commit:
+      #   gh attestation verify pi_overlay.exe --repo Gipssik/PVRBetterOverlay
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/pi_overlay.exe
+
       - name: Draft release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" "${{ steps.package.outputs.zip }}" "${{ steps.package.outputs.exe }}" "${{ steps.package.outputs.sha }}" --draft --title "PVRBetterOverlay ${{ github.ref_name }}" --generate-notes
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          shopt -s failglob
+          gh release create "$TAG" dist/*.zip dist/pi_overlay.exe dist/pi_overlay.exe.sha256 \
+            --draft --verify-tag --title "PVRBetterOverlay $TAG" --generate-notes

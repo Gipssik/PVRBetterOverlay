@@ -21,13 +21,16 @@ constexpr float kJumpResetPixels = 250.0f;       // don't smooth across big jump
 constexpr long kForeignMoveTolerance = 2;        // px; cursor moved by something other than us
 const float kReclaimCos = std::cos(degToRad(4.0f));  // controller must turn this far to take the cursor back
 
-void sendMouse(DWORD flags, int data = 0) {
-    INPUT in{};
-    in.type = INPUT_MOUSE;
-    in.mi.dwFlags = flags;
-    in.mi.mouseData = static_cast<DWORD>(data);
-    SendInput(1, &in, sizeof in);
-}
+// Click or drag. Pulling or letting go of the trigger turns the controller a little, and few hands keep still
+// between a press and a release, so the aim is taken from before the pull and the cursor holds still for a while.
+constexpr float kTriggerRest = 0.12f;      // below this the finger is off the trigger (or resting on it)
+constexpr double kPullWindowS = 0.4;       // a pull that took longer than this isn't one movement: aim just before it
+constexpr double kSettleS = 0.04;          // ... that long before the press (also for buttons with no travel)
+const float kRewindCos = std::cos(degToRad(6.0f));      // further than this from the aim before: take the aim now
+constexpr double kQuickClickS = 0.25;      // a press this short is a click while the hand turns less than ...
+const float kQuickSlopCos = std::cos(degToRad(5.0f));
+const float kSlopCos = std::cos(degToRad(1.5f));        // ... after it, turning this far starts a drag
+const float kDoubleClickCos = std::cos(degToRad(1.5f)); // a second click this close lands on the first one
 
 std::wstring foregroundProcessName() {
     DWORD pid = 0;
@@ -76,6 +79,18 @@ void adaptInput(ControllerAdapter& adapter, ControllerKind kind, int hand, pvrIn
     input.Grip[hand] = out.grip;
     input.JoyStick[hand] = {out.stickX, out.stickY};
 }
+
+void MouseOutput::send(DWORD flags, int data) {
+    INPUT in{};
+    in.type = INPUT_MOUSE;
+    in.mi.dwFlags = flags;
+    in.mi.mouseData = static_cast<DWORD>(data);
+    SendInput(1, &in, sizeof in);
+}
+
+bool MouseOutput::setPos(POINT pt) { return SetCursorPos(pt.x, pt.y) != 0; }
+
+bool MouseOutput::getPos(POINT& pt) { return GetCursorPos(&pt) != 0; }
 
 void PointerInput::configure(float pitchDeg, float smoothing) {
     m_pitchOffset = quatFromAxisAngle({1, 0, 0}, degToRad(pitchDeg));
@@ -130,11 +145,48 @@ HandRay PointerInput::castRay(int hand, const pvrTrackingState& tracking, const 
     return r;
 }
 
+void PointerInput::record(int hand) {
+    const HandRay& r = m_rays[hand];
+    Sample& s = m_history[hand][m_historyNext[hand]];
+    s = {m_now, r.dir, r.hit, r.window, r.pixelX, r.pixelY, r.onPanel, r.panelId, r.panelU, r.panelV};
+    if (!r.tracked) s.hit = s.onPanel = false;
+    m_historyNext[hand] = (m_historyNext[hand] + 1) % kHistory;
+    m_historyCount[hand] = std::min(m_historyCount[hand] + 1, kHistory);
+}
+
+const PointerInput::Sample* PointerInput::sampleAt(int hand, double time) const {
+    // Newest first: the last sample at or before `time`, else the oldest there is.
+    const Sample* found = nullptr;
+    for (int i = 1; i <= m_historyCount[hand]; ++i) {
+        const Sample& s = m_history[hand][(m_historyNext[hand] - i + kHistory) % kHistory];
+        found = &s;
+        if (s.time <= time) break;
+    }
+    return found;
+}
+
+const PointerInput::Sample* PointerInput::rewind(int hand, double time) {
+    HandRay& r = m_rays[hand];
+    const Sample* s = sampleAt(hand, time);
+    if (!s || !r.tracked || dot(s->dir, r.dir) < kRewindCos) return nullptr;
+    if (r.hit && s->hit && s->window == r.window) {
+        r.pixelX = s->pixelX;
+        r.pixelY = s->pixelY;
+        return s;
+    }
+    if (r.onPanel && s->onPanel && s->panelId == r.panelId) {
+        r.panelU = s->panelU;
+        r.panelV = s->panelV;
+        return s;
+    }
+    return nullptr;
+}
+
 void PointerInput::updateOwnership(const HandRay& active, bool clickPressed) {
     // Did the physical mouse (or anything else) move the cursor since we last placed it?
     if (m_ownsCursor && m_lastSet.x != LONG_MIN) {
         POINT cur{};
-        if (GetCursorPos(&cur) &&
+        if (m_mouse->getPos(cur) &&
             (std::labs(cur.x - m_lastSet.x) > kForeignMoveTolerance || std::labs(cur.y - m_lastSet.y) > kForeignMoveTolerance)) {
             m_ownsCursor = false;
             m_haveIdleDir = false;
@@ -156,15 +208,38 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
                                   const std::vector<ScreenTarget>& screens, const std::vector<PanelTarget>& panels,
                                   float dt, const std::function<void(int hand)>& haptic) {
     LayoutAdjust adjust;
+    m_now += dt;
 
     bool triggerPressed[2], triggerReleased[2];
+    float rawX[2], rawY[2];  // the ray's pixel this frame, before a press or release rewinds it
+    const Sample* rewound[2] = {};
     for (int h = 0; h < 2; ++h) {
         m_rays[h] = castRay(h, tracking, screens, panels);
+        record(h);
+        rawX[h] = m_rays[h].pixelX;
+        rawY[h] = m_rays[h].pixelY;
 
-        const bool held = m_triggerHeld[h] ? input.Trigger[h] > kTriggerRelease : input.Trigger[h] > kTriggerPress;
+        const float trigger = input.Trigger[h];
+        if (trigger <= kTriggerRest) {
+            m_triggerTouched[h] = false;
+        } else if (!m_triggerTouched[h]) {
+            m_triggerTouched[h] = true;
+            m_pullStart[h] = m_now;
+        }
+        const bool held = m_triggerHeld[h] ? trigger > kTriggerRelease : trigger > kTriggerPress;
         triggerPressed[h] = held && !m_triggerHeld[h];
         triggerReleased[h] = !held && m_triggerHeld[h];
         m_triggerHeld[h] = held;
+        if (triggerPressed[h]) {
+            // Aim from when this pull started, if it was one quick movement.
+            const double pull = m_now - m_pullStart[h] <= kPullWindowS ? m_pullStart[h] : m_now;
+            rewound[h] = rewind(h, std::min(pull, m_now - kSettleS));
+        } else if (triggerReleased[h]) {
+            // Aim from just before the finger started letting go.
+            const double firm = m_now - m_lastFirm[h] <= kPullWindowS ? m_lastFirm[h] : m_now;
+            rewound[h] = rewind(h, std::min(firm, m_now - kSettleS));
+        }
+        if (held && trigger > kTriggerPress) m_lastFirm[h] = m_now;
         if (triggerPressed[h] && h != m_activeHand && !m_leftDown) {
             m_activeHand = h;
             m_haveSmoothed = false;
@@ -190,36 +265,55 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
     if (!busy) updateOwnership(ray, click || secondaryPressed);
     // A window shown in VR may be covered on the desktop, and an administrator window in front blocks all our
     // input: let the overlay sort out the foreground before input goes out.
+    // Where the cursor goes: the laser (smoothed), or the press point while the button holds it.
+    auto cursorTarget = [&] {
+        return m_locked ? POINT{std::lround(m_lockX), std::lround(m_lockY)} : POINT{std::lround(m_smoothX), std::lround(m_smoothY)};
+    };
     auto toWindow = [&] {
         if (m_beforeInput) m_beforeInput(ray);
         // The cursor may have stayed put meanwhile (Windows refuses to move it while an administrator window is
         // in front): put it under the laser now, so the click lands there.
-        if (!m_ownsCursor || !m_haveSmoothed) return;
-        const POINT pt{std::lround(m_smoothX), std::lround(m_smoothY)};
+        if (!m_ownsCursor || (!m_haveSmoothed && !m_locked)) return;
+        const POINT pt = cursorTarget();
         POINT cursor{};
-        if (GetCursorPos(&cursor) && (cursor.x != pt.x || cursor.y != pt.y) && SetCursorPos(pt.x, pt.y)) {
+        if (m_mouse->getPos(cursor) && (cursor.x != pt.x || cursor.y != pt.y) && m_mouse->setPos(pt)) {
             m_lastSet = pt;
             if (m_cursorBlocked) LOG("pointer: cursor moves again");
             m_cursorBlocked = false;
         }
     };
 
+    // The press point holds the cursor until the hand turns past the slop (wider for a quick click): then it's a
+    // drag from there, and the cursor catches up with the laser.
+    if (m_leftDown && m_locked) {
+        const float slop = m_now - m_lockTime < kQuickClickS ? kQuickSlopCos : kSlopCos;
+        if (ray.tracked && dot(ray.dir, m_lockDir) < slop) {
+            m_locked = false;
+            m_dragging = true;
+            m_smoothX = m_lockX;
+            m_smoothY = m_lockY;
+            m_haveSmoothed = true;
+        }
+    }
+
     // The gaze moves the cursor only while it clicks or drags.
     const bool cursorFollows = h != m_gazeHand || m_triggerHeld[h];
     if (m_ownsCursor && ray.hit && !busy && cursorFollows) {
-        const float jump = std::hypot(ray.pixelX - m_smoothX, ray.pixelY - m_smoothY);
+        const float jump = std::hypot(rawX[h] - m_smoothX, rawY[h] - m_smoothY);
         if (!m_haveSmoothed || jump > kJumpResetPixels) {
-            m_smoothX = ray.pixelX;
-            m_smoothY = ray.pixelY;
+            m_smoothX = rawX[h];
+            m_smoothY = rawY[h];
             m_haveSmoothed = true;
         } else {
             const float a = 1.0f - m_smoothing;
-            m_smoothX += (ray.pixelX - m_smoothX) * a;
-            m_smoothY += (ray.pixelY - m_smoothY) * a;
+            m_smoothX += (rawX[h] - m_smoothX) * a;
+            m_smoothY += (rawY[h] - m_smoothY) * a;
         }
-        const POINT pt{std::lround(m_smoothX), std::lround(m_smoothY)};
+    }
+    if (m_ownsCursor && (ray.hit || m_locked) && !busy && cursorFollows && (m_haveSmoothed || m_locked)) {
+        const POINT pt = cursorTarget();
         if (pt.x != m_lastSet.x || pt.y != m_lastSet.y) {
-            if (SetCursorPos(pt.x, pt.y)) {
+            if (m_mouse->setPos(pt)) {
                 m_lastSet = pt;
                 if (m_cursorBlocked) LOG("pointer: cursor moves again");
                 m_cursorBlocked = false;
@@ -235,22 +329,48 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
     }
 
     if (click && ray.hit && !m_leftDown) {
+        // The press point: the aim from before the pull (ray.pixelX/Y, rewound), or the cursor's aim now.
+        m_lockX = rewound[h] ? ray.pixelX : (m_haveSmoothed ? m_smoothX : ray.pixelX);
+        m_lockY = rewound[h] ? ray.pixelY : (m_haveSmoothed ? m_smoothY : ray.pixelY);
+        m_lockDir = rewound[h] ? rewound[h]->dir : ray.dir;
+        // The second click of a double click: the same spot, or Windows sees two single clicks.
+        if (m_now - m_lastClickTime <= GetDoubleClickTime() / 1000.0 && ray.window == m_lastClickWindow &&
+            dot(m_lockDir, m_lastClickDir) >= kDoubleClickCos) {
+            m_lockX = m_lastClickX;
+            m_lockY = m_lastClickY;
+        }
+        m_locked = true;
+        m_dragging = false;
+        m_lockWindow = ray.window;
+        m_lockTime = m_now;
         toWindow();
-        sendMouse(MOUSEEVENTF_LEFTDOWN);
+        m_mouse->send(MOUSEEVENTF_LEFTDOWN, 0);
         m_leftDown = true;
         haptic(h);
     } else if (triggerReleased[h] && m_leftDown) {
-        sendMouse(MOUSEEVENTF_LEFTUP);
+        if (m_locked) {
+            m_lastClickTime = m_now;
+            m_lastClickX = m_lockX;
+            m_lastClickY = m_lockY;
+            m_lastClickDir = m_lockDir;
+            m_lastClickWindow = m_lockWindow;
+        } else if (m_dragging && rewound[h] && m_ownsCursor && ray.hit) {
+            // Drop where the laser was before letting go turned the controller.
+            const POINT pt{std::lround(ray.pixelX), std::lround(ray.pixelY)};
+            if (m_mouse->setPos(pt)) m_lastSet = pt;
+        }
+        m_mouse->send(MOUSEEVENTF_LEFTUP, 0);
         m_leftDown = false;
+        m_locked = m_dragging = false;
     }
 
     if (secondaryPressed && ray.hit && !m_rightDown && !busy) {
         toWindow();
-        sendMouse(MOUSEEVENTF_RIGHTDOWN);
+        m_mouse->send(MOUSEEVENTF_RIGHTDOWN, 0);
         m_rightDown = true;
         haptic(h);
     } else if (!secondary && m_rightDown) {
-        sendMouse(MOUSEEVENTF_RIGHTUP);
+        m_mouse->send(MOUSEEVENTF_RIGHTUP, 0);
         m_rightDown = false;
     }
     m_secondaryHeld[h] = secondary;
@@ -262,12 +382,12 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
         if (std::fabs(m_wheelAccum) >= kWheelChunk || std::fabs(m_hwheelAccum) >= kWheelChunk) toWindow();
         if (std::fabs(m_wheelAccum) >= kWheelChunk) {
             const int amount = static_cast<int>(m_wheelAccum);
-            sendMouse(MOUSEEVENTF_WHEEL, amount);
+            m_mouse->send(MOUSEEVENTF_WHEEL, amount);
             m_wheelAccum -= static_cast<float>(amount);
         }
         if (std::fabs(m_hwheelAccum) >= kWheelChunk) {
             const int amount = static_cast<int>(m_hwheelAccum);
-            sendMouse(MOUSEEVENTF_HWHEEL, amount);
+            m_mouse->send(MOUSEEVENTF_HWHEEL, amount);
             m_hwheelAccum -= static_cast<float>(amount);
         }
     } else {
@@ -300,11 +420,12 @@ void PointerInput::setGazeHand(int hand) {
 
 void PointerInput::releaseAll() {
     if (m_leftDown) {
-        sendMouse(MOUSEEVENTF_LEFTUP);
+        m_mouse->send(MOUSEEVENTF_LEFTUP, 0);
         m_leftDown = false;
     }
+    m_locked = m_dragging = false;
     if (m_rightDown) {
-        sendMouse(MOUSEEVENTF_RIGHTUP);
+        m_mouse->send(MOUSEEVENTF_RIGHTUP, 0);
         m_rightDown = false;
     }
     m_ownsCursor = false;

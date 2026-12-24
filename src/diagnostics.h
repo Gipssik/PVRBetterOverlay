@@ -34,6 +34,9 @@ int runInstallPlugin(const std::wstring& source);
 int runGamesList(const std::wstring& outFile);
 // Live round trip on Pimax EVO profiles with a throwaway profile; leaves the active profile as it was.
 int runQualityTest(const std::wstring& outFile);
+// --capture-settings [seconds]: logs Pimax Play's capture settings as the overlay reads them, the recording
+// command line they make, and for a while whether Pimax Play is capturing (record mode would be on). Reads only.
+int runCaptureSettings(const std::wstring& seconds);
 
 // Saves a few frames of a video (1, 2, 8, 20, 40 s, where present) as BMPs, to inspect recordings.
 int runExtractFrames(const std::wstring& video, const std::wstring& outDir);

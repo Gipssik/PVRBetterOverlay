@@ -3,6 +3,8 @@
 #include <dxgi.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cwchar>
 
 #include "log.h"
 
@@ -165,6 +167,7 @@ bool WindowSurface::render(float opacity) {
     const D2D1_RECT_F src{0, 0, static_cast<float>(m_content.cx), static_cast<float>(m_content.cy)};
     m_d2d->DrawBitmap(m_sourceBitmap.get(), D2D1::RectF(0, 0, w, h), std::clamp(opacity, 0.0f, 1.0f),
                       exact ? D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_INTERPOLATION_MODE_LINEAR, &src);
+    if (m_paused) drawPausedLabel(w, h);
     if (mask) m_d2d->PopLayer();
     const HRESULT hr = m_d2d->EndDraw();
     m_d2d->SetTarget(nullptr);
@@ -182,6 +185,53 @@ bool WindowSurface::render(float opacity) {
     m_hasImage = true;
     m_mipDirty = true;
     return true;
+}
+
+// Over the last image: a dark veil, and a card with a pause sign and two lines, sized to the canvas (the
+// window's pixels).
+void WindowSurface::drawPausedLabel(float w, float h) {
+    const float size = std::clamp(std::min(w, h) * 0.04f, 12.0f, 72.0f);
+    if (!m_dwrite) {
+        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(m_dwrite.put()));
+    }
+    if (m_dwrite && std::fabs(size - m_pausedFontSize) > 0.5f) {
+        m_pausedFormat = nullptr;
+        m_pausedDetailFormat = nullptr;
+        m_pausedIconFormat = nullptr;
+        auto make = [&](const wchar_t* family, DWRITE_FONT_WEIGHT weight, float px, winrt::com_ptr<IDWriteTextFormat>& out) {
+            if (FAILED(m_dwrite->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px,
+                                                  L"en-us", out.put()))) {
+                return;
+            }
+            out->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            out->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            out->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        };
+        make(L"Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, size, m_pausedFormat);
+        make(L"Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, size * 0.7f, m_pausedDetailFormat);
+        make(L"Segoe Fluent Icons", DWRITE_FONT_WEIGHT_NORMAL, size * 1.3f, m_pausedIconFormat);
+        m_pausedFontSize = size;
+    }
+    winrt::com_ptr<ID2D1SolidColorBrush> brush;
+    if (FAILED(m_d2d->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.45f), brush.put()))) return;
+    m_d2d->FillRectangle(D2D1::RectF(0, 0, w, h), brush.get());
+    if (!m_pausedFormat || !m_pausedDetailFormat || !m_pausedIconFormat) return;
+
+    const wchar_t* title = L"Minimized on the PC";
+    const wchar_t* detail = L"Not updating until it's restored";
+    const float cardW = std::min(w - size, size * 14.0f), cardH = size * 4.4f;
+    const float cx = w / 2, cy = h / 2;
+    const D2D1_RECT_F card = D2D1::RectF(cx - cardW / 2, cy - cardH / 2, cx + cardW / 2, cy + cardH / 2);
+    brush->SetColor(D2D1::ColorF(0.07f, 0.08f, 0.11f, 1.0f));
+    m_d2d->FillRoundedRectangle(D2D1::RoundedRect(card, size * 0.6f, size * 0.6f), brush.get());
+    brush->SetColor(D2D1::ColorF(1, 1, 1, 0.92f));
+    const float top = card.top + size * 0.35f;
+    m_d2d->DrawText(L"\uE769", 1, m_pausedIconFormat.get(), D2D1::RectF(card.left, top, card.right, top + size * 1.5f), brush.get());  // Pause
+    m_d2d->DrawText(title, static_cast<UINT32>(wcslen(title)), m_pausedFormat.get(),
+                    D2D1::RectF(card.left, top + size * 1.55f, card.right, top + size * 2.75f), brush.get());
+    brush->SetColor(D2D1::ColorF(0.75f, 0.78f, 0.85f, 1));
+    m_d2d->DrawText(detail, static_cast<UINT32>(wcslen(detail)), m_pausedDetailFormat.get(),
+                    D2D1::RectF(card.left, top + size * 2.75f, card.right, top + size * 3.7f), brush.get());
 }
 
 ID3D11ShaderResourceView* WindowSurface::updateMips() {

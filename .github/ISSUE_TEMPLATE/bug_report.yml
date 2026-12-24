@@ -1,0 +1,89 @@
+name: Bug report
+description: Something in the overlay doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. A log makes most bugs much quicker to find, so please attach one (see below).
+        A security problem? Don't file it here: use **Report a vulnerability** on the Security tab.
+
+  - type: input
+    id: version
+    attributes:
+      label: Overlay version
+      description: Settings > Updates, or the first line of `overlay.log`.
+      placeholder: "0.7.0"
+    validations:
+      required: true
+
+  - type: input
+    id: pimax-play
+    attributes:
+      label: Pimax Play version
+      placeholder: "1.40.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: headset
+    attributes:
+      label: Headset
+      options:
+        - Crystal
+        - Crystal Light
+        - Crystal Super
+        - Other (say which below)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: tracking
+    attributes:
+      label: Tracking and controllers
+      options:
+        - Inside-out, Crystal controllers
+        - Lighthouse, Index controllers
+        - Lighthouse, Vive wands
+        - Other (say which below)
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: And what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Settings > ...
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Drag `overlay.log` from `%LOCALAPPDATA%\PVRBetterOverlay` in here, right after the problem happened.
+        For tracking or runtime problems, first run
+        `%LOCALAPPDATA%\PVRBetterOverlay\app\pi_overlay.exe --probe` (it logs what the runtime reports, then
+        exits) and attach the log after it. For install or update problems, also attach
+        `%ProgramData%\PVRBetterOverlay\maintenance.log`.
+    validations:
+      required: false
+
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Other overlays or tools running (OpenKneeboard, OVR Toolkit, ...), the game, screenshots.
+    validations:
+      required: false

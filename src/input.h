@@ -14,6 +14,11 @@
 // "owns" it: moving the physical mouse hands the cursor back to the mouse, and the controller
 // takes it again once it is moved noticeably or clicks.
 //
+// Clicks forgive a moving hand: a press lands where the laser pointed before the trigger pull turned the
+// controller, the cursor then stays put until the hand turns past a slop angle (a click; past it, a drag from the
+// press point), and a drag is dropped where the laser pointed before the trigger was let go. The ray's target on
+// the press and release frames is rewound the same way for the panels.
+//
 // Rays that land on the control panel don't touch Windows; the overlay handles those via HandRay.
 // Windows shown in VR are screen targets too, mapped to where the window is on the desktop; before a click
 // or scroll lands on one, the window input handler brings it to the front (it may be covered on the desktop).
@@ -80,8 +85,19 @@ struct HandRay {
 // Rewrites a hand's input as a Crystal controller would report it (see controllers.h).
 void adaptInput(ControllerAdapter& adapter, ControllerKind kind, int hand, pvrInputState& input);
 
+// The Windows mouse, as PointerInput uses it: SendInput, SetCursorPos and GetCursorPos (tests give a fake one).
+class MouseOutput {
+public:
+    virtual ~MouseOutput() = default;
+    virtual void send(DWORD flags, int data);
+    virtual bool setPos(POINT pt);
+    virtual bool getPos(POINT& pt);
+};
+
 class PointerInput {
 public:
+    explicit PointerInput(MouseOutput* mouse = nullptr) : m_mouse(mouse ? mouse : &m_systemMouse) {}
+
     void configure(float pitchDeg, float smoothing);
 
     // What the hand holds: where its ray starts and points.
@@ -111,6 +127,26 @@ private:
                     const std::vector<PanelTarget>& panels) const;
     void updateOwnership(const HandRay& active, bool clickPressed);
 
+    // Where each hand's ray was, the last second or so.
+    struct Sample {
+        double time = 0;
+        Vec3 dir;
+        bool hit = false;
+        int window = -1;
+        float pixelX = 0, pixelY = 0;
+        bool onPanel = false;
+        int panelId = -1;
+        float panelU = 0, panelV = 0;
+    };
+    static constexpr int kHistory = 128;
+    void record(int hand);
+    const Sample* sampleAt(int hand, double time) const;
+    // Puts the ray's target back to where it was at `time` if it was on the same screen, window or panel and
+    // the controller hasn't turned far since. Returns that sample, or null (the ray is left as it is).
+    const Sample* rewind(int hand, double time);
+
+    MouseOutput m_systemMouse;
+    MouseOutput* m_mouse;
     Quat m_pitchOffset;
     Pose m_rayOffset[2];
     float m_smoothing = 0.5f;
@@ -120,6 +156,26 @@ private:
     bool m_busy[2] = {};
     std::function<void(const HandRay&)> m_beforeInput;
     bool m_triggerHeld[2] = {};
+    Sample m_history[2][kHistory];
+    int m_historyNext[2] = {};
+    int m_historyCount[2] = {};
+    double m_now = 0;
+    bool m_triggerTouched[2] = {};  // off its rest position
+    double m_pullStart[2] = {};     // when it left it
+    double m_lastFirm[2] = {};      // last time it was pulled past the press point
+
+    // The left button is down at m_lockX/Y and the cursor stays there until the hand turns past the slop.
+    bool m_locked = false;
+    bool m_dragging = false;
+    float m_lockX = 0, m_lockY = 0;
+    Vec3 m_lockDir;
+    int m_lockWindow = -1;
+    double m_lockTime = 0;
+    // The last click, for a double click on the same spot.
+    double m_lastClickTime = -1e9;
+    float m_lastClickX = 0, m_lastClickY = 0;
+    Vec3 m_lastClickDir;
+    int m_lastClickWindow = -2;
     bool m_secondaryHeld[2] = {};
     bool m_leftDown = false;
     bool m_rightDown = false;

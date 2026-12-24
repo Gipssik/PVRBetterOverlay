@@ -71,8 +71,8 @@ constexpr D2D1_RECT_F kNameCancelRect{500, 840, 920, 940};
 
 // Import.
 constexpr float kIlTop = 150, kIlBottom = 740, kIlPitch = 86, kIlRowH = 76;
-constexpr D2D1_RECT_F kImportNote{60, 752, 1540, 860};
-constexpr D2D1_RECT_F kImportMessage{60, 870, 1540, 975};
+constexpr D2D1_RECT_F kImportNote{60, 752, 1540, 880};
+constexpr D2D1_RECT_F kImportMessage{60, 888, 1540, 975};
 
 const D2D1_COLOR_F kBackground{0.07f, 0.08f, 0.11f, 0.92f};
 const D2D1_COLOR_F kBorder{1, 1, 1, 0.08f};
@@ -726,7 +726,8 @@ void WidgetsPanel::drawImport(const State& s) {
         drawText(L"No plugins in your Downloads folder.", {60, 170, 1540, 260}, m_paraFormat.get(), kTextDim);
     }
     drawText(L"Lists the .zip files and folders in Downloads that contain a plugin.json. Pick one to install it; "
-             L"it starts switched off. Rescan reads the installed plugins again.",
+             L"it starts switched off. Rescan reads the installed plugins again.\n"
+             L"A plugin is a program that runs with your rights: install only plugins you trust.",
              kImportNote, m_paraFormat.get(), kTextDim);
     drawText(s.message, kImportMessage, m_paraFormat.get(), s.messageError ? kError : kGood);
 }

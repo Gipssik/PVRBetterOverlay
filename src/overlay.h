@@ -28,6 +28,7 @@
 #include "keyinjector.h"
 #include "panel.h"
 #include "quality.h"
+#include "pimaxcapture.h"
 #include "recorder.h"
 #include "settings.h"
 #include "settingspanel.h"
@@ -170,6 +171,15 @@ private:
     void restoreAudio();
     void refreshHeadsetVolume();
     void setSettingsTab(SettingsTab tab);
+    // Settings > Recording: Pimax Play's capture settings (pimaxcapture.h), and the repair task's switch.
+    void refreshCaptureSettings();
+    CaptureSettings captureSettings();  // fresh from Play's file, for a capture about to start
+    void changeCapture(const char* key, const std::string& rawValue);
+    void activateRecordingSetting(const SettingsHit& hit);
+    void setRecordBitrate(float sliderValue);  // while dragging; saved on release
+    void fillRecordingState(SettingsPanel::State& s) const;
+    void refreshRepairInfo();
+    void fillRepairState(SettingsPanel::State& s) const;
     void setQualityView(QualityView view);
     void openGameSettings(size_t index);
     void onNameKey(uint16_t vk);
@@ -226,6 +236,8 @@ private:
     //    added later) is drawn into one of our own eye-buffer layers instead of being submitted as a quad;
     //  - a capture starts only after a few frames went out that way (m_pendingShot / m_pendingRecord): the
     //    toolkit grabs the mirror at once, and the first switch creates big buffers and takes a while.
+    //  - captures Pimax Play starts itself (m_captureWatch) switch record mode on as soon as they're noticed
+    //    (within half a second; their first moments may still show the misplaced quads).
     // See pushLayerGroup and the record-mode branch of the frame loop.
     EyeLayer m_contentLayer;
     bool m_contentLayerOk = false;
@@ -275,8 +287,16 @@ private:
     SettingsPanel m_settingsPanel;
     bool m_settingsPanelOk = false;
     SettingsTab m_settingsTab = SettingsTab::Display;
+    CaptureSettings m_capture;
+    bool m_captureLoaded = false, m_captureFound = false, m_captureSaveFailed = false;
+    struct RepairInfo {
+        bool installed = false;      // install.ps1 left its record
+        bool task = false;           // ...with the repair task
+        bool followsSwitch = false;  // the installed repair.ps1 reads auto_repair
+    } m_repair;
     float m_tabScroll = 0;   // Settings sidebar
     float m_tipsScroll = 0;  // Settings > Tips
+    float m_notesScroll = 0; // Settings > Updates, the release notes
     AudioDevices m_audio;
     double m_nextAudioRefresh = 0;
     HeadsetVolume m_headsetVolume;
@@ -369,6 +389,7 @@ private:
 
     Recorder m_recorder;
     Screenshotter m_screenshot;
+    CaptureWatch m_captureWatch;  // Pimax Play's own recordings, replays and screenshots
 
     int m_publishedComposited = -1;  // last show_overlay value sent
 

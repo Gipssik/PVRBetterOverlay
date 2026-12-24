@@ -11,6 +11,8 @@
 //     While moving one (trigger on the bar, or grip + trigger on the window), the stick changes its size (up /
 //     down) and distance (left / right), like a widget. A corner resizes it.
 //   - Pinned windows also show while the overlay is hidden, over games, without bars and without input.
+//   - A window minimized on the PC can't be captured: it keeps its last image, dimmed and labeled "Minimized",
+//     and its bar gets a Restore button.
 //   - In place (relative to the recentered pose, like the screens) or with your head.
 //
 // The list is saved in %LOCALAPPDATA%\PVRBetterOverlay\windows.json. A window that closes keeps its entry and
@@ -122,6 +124,8 @@ public:
     void resetPlacement(size_t i);
     // Restores it if minimized and brings it to the front on the desktop.
     void showOnDesktop(size_t i);
+    // Un-minimizes it (it can be captured again) without bringing it to the front or taking the focus.
+    void restore(size_t i);
 
 private:
     struct Entry {
