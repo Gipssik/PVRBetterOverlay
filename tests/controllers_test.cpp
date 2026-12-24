@@ -26,6 +26,20 @@ static void recognizesTypes() {
     CHECK(controllerKindFromSetting("auto") == ControllerKind::Unknown);
 }
 
+static void tellsLighthouseFromInsideOut() {
+    constexpr int kImu = 1, kInsideOut = 3;
+    CHECK(usesLighthouse(ControllerKind::Unknown, kTrackingStyleLighthouse));
+    // Not known (yet), or no base stations: as before Lighthouse support.
+    for (const int style : {-1, 0, kImu, kInsideOut}) {
+        CHECK(!usesLighthouse(ControllerKind::Unknown, style));
+        CHECK(!usesLighthouse(ControllerKind::Crystal, style));
+        CHECK(usesLighthouse(ControllerKind::Index, style));
+        CHECK(usesLighthouse(ControllerKind::Vive, style));
+    }
+    // controller_type = crystal changes the buttons, not what tracks the headset.
+    CHECK(usesLighthouse(ControllerKind::Crystal, kTrackingStyleLighthouse));
+}
+
 static void crystalAndUnknownAreUntouched() {
     for (const auto kind : {ControllerKind::Crystal, ControllerKind::Unknown}) {
         ControllerAdapter a;
@@ -127,6 +141,7 @@ static void vivePadWhileHolding() {
 
 int main() {
     recognizesTypes();
+    tellsLighthouseFromInsideOut();
     crystalAndUnknownAreUntouched();
     holdingAnIndexControllerIsNotAGrip();
     indexRayPointsDownAndInward();

@@ -2,7 +2,6 @@
 
 #include <windows.h>
 
-#include <shobjidl.h>
 #include <wincodec.h>
 
 #include <algorithm>
@@ -90,39 +89,6 @@ bool decode(const std::wstring& path, Picture& out) {
     return SUCCEEDED(rotator->CopyPixels(nullptr, out.width * 4, static_cast<UINT>(out.pixels.size()), out.pixels.data()));
 }
 
-// Windows' open dialog. Empty if it was cancelled.
-std::wstring askForPicture() {
-    winrt::com_ptr<IFileOpenDialog> dialog;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put())))) return {};
-    const COMDLG_FILTERSPEC filters[] = {
-        {L"Pictures", L"*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.webp;*.heic;*.avif;*.jxr"},
-        {L"All files", L"*.*"},
-    };
-    dialog->SetFileTypes(2, filters);
-    dialog->SetTitle(L"Choose a background picture for PVRBetterOverlay");
-    FILEOPENDIALOGOPTIONS options = 0;
-    dialog->GetOptions(&options);
-    dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
-
-    // The overlay has no window of its own; a topmost owner keeps the dialog above the others on the main monitor.
-    const HWND owner = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP,
-                                       GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2, 0, 0, nullptr, nullptr,
-                                       GetModuleHandleW(nullptr), nullptr);
-    if (owner) {
-        ShowWindow(owner, SW_SHOW);
-        SetForegroundWindow(owner);
-    }
-    std::wstring path;
-    winrt::com_ptr<IShellItem> item;
-    if (SUCCEEDED(dialog->Show(owner)) && SUCCEEDED(dialog->GetResult(item.put()))) {
-        PWSTR name = nullptr;
-        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name))) path = name;
-        CoTaskMemFree(name);
-    }
-    if (owner) DestroyWindow(owner);
-    return path;
-}
-
 // Copies the picture into the overlay's folder as background<ext>. Returns the file name, or empty.
 std::wstring import(const std::wstring& source) {
     const size_t dot = source.find_last_of(L'.');
@@ -156,31 +122,29 @@ bool Background::choosing() const {
     return m_shared->choosing;
 }
 
-void Background::choose() {
+void Background::choose(const std::wstring& path) {
     {
         std::lock_guard lock(m_shared->mutex);
         if (m_shared->choosing) return;
         m_shared->choosing = true;
     }
     m_message.clear();
-    std::thread([shared = m_shared] {
+    std::thread([shared = m_shared, source = path] {
         std::wstring chosen, message;
         {
-            const ComScope com(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-            if (const std::wstring source = askForPicture(); !source.empty()) {
-                Picture test;
-                bool readable = false;
-                try {
-                    readable = decode(source, test);
-                } catch (const std::bad_alloc&) {
-                }
-                if (!readable) {
-                    message = L"Windows can't read that picture.";
-                } else if (chosen = import(source); chosen.empty()) {
-                    message = L"The picture couldn't be copied.";
-                }
-                LOG("background: chose %ls -> %ls", source.c_str(), chosen.empty() ? message.c_str() : chosen.c_str());
+            const ComScope com(COINIT_MULTITHREADED);
+            Picture test;
+            bool readable = false;
+            try {
+                readable = decode(source, test);
+            } catch (const std::bad_alloc&) {
             }
+            if (!readable) {
+                message = L"Windows can't read that picture.";
+            } else if (chosen = import(source); chosen.empty()) {
+                message = L"The picture couldn't be copied.";
+            }
+            LOG("background: chose %ls -> %ls", source.c_str(), chosen.empty() ? message.c_str() : chosen.c_str());
         }
         std::lock_guard lock(shared->mutex);
         shared->choosing = false;

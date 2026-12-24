@@ -24,6 +24,7 @@
 #include "models.h"
 #include "audio.h"
 #include "panel.h"
+#include "pickerpanel.h"
 #include "pimaxcapture.h"
 #include "pimaxconfig.h"
 #include "quality.h"
@@ -680,7 +681,7 @@ int runPanelPreview(const std::wstring& outDir) {
     ws.pluginOn = true;
     ws.tabs = {WidgetsTab::Widgets, WidgetsTab::Look, WidgetsTab::Presets, WidgetsTab::About};
     const char* systemIds[] = {"fps", "frametime", "stability", "headset", "gpu", "cpu", "power", "memory", "summary", "clock", "session"};
-    for (int i = 0; i < 10; ++i) {
+    for (size_t i = 0; i < std::size(systemIds); ++i) {
         widgets::Widget* w = findWidget(std::string(widgets::kSystemPluginId) + "/" + systemIds[i]);
         ws.widgets.push_back({w ? w->info().name : L"?", i == 0 ? L"With your head" : L"In place", i == 0 || i == 4 || i == 8,
                               thumb(std::string(widgets::kSystemPluginId) + "/" + systemIds[i])});
@@ -849,6 +850,46 @@ int runPanelPreview(const std::wstring& outDir) {
     ks.keys.assign(keyboardKeys().size(), 0);
     saveTextureBmp(device.get(), ctx.get(), keyboard.drawPreview(ks), {KeyboardPanel::kWidth, KeyboardPanel::kHeight},
                    outDir + L"\\keyboard_idle.bmp");
+
+    // File picker, with made-up folders and pictures.
+    PickerPanel picker;
+    if (!picker.initialize(nullptr, device.get(), ctx.get())) return 1;
+    std::vector<FilePlace> places = {{FilePlace::Kind::Pictures, L"Pictures", L"C:\\Users\\me\\Pictures"},
+                                     {FilePlace::Kind::Desktop, L"Desktop", L"C:\\Users\\me\\Desktop"},
+                                     {FilePlace::Kind::Downloads, L"Downloads", L"C:\\Users\\me\\Downloads"},
+                                     {FilePlace::Kind::Drive, L"C:  Windows", L"C:\\"},
+                                     {FilePlace::Kind::Drive, L"D:  Games and recordings", L"D:\\"},
+                                     {FilePlace::Kind::Removable, L"E:  CAMERA", L"E:\\"},
+                                     {FilePlace::Kind::Network, L"N:", L"N:\\"}};
+    FileListing pictures;
+    pictures.folder = L"C:\\Users\\me\\Pictures\\Holidays";
+    for (const wchar_t* name : {L"2025 Norway", L"2026 Alps", L"Panoramas"}) pictures.entries.push_back({name, true, {}});
+    for (int i = 1; i <= 20; ++i) {
+        pictures.entries.push_back({i == 3 ? L"A very long name that a phone, a download or a camera made up for a photo of a mountain lake.jpeg"
+                                           : L"IMG_" + std::to_wstring(2040 + i) + L".jpg",
+                                    false, L"24/08/2026  ·  " + std::to_wstring(2 + i % 5) + L".4 MB"});
+    }
+    const auto savePicker = [&](const PickerPanel::State& s, const FileListing& listing, const wchar_t* name) {
+        saveTextureBmp(device.get(), ctx.get(), picker.drawPreview(s, listing, places), {PickerPanel::kWidth, PickerPanel::kHeight},
+                       outDir + L"\\" + name + L".bmp");
+    };
+    PickerPanel::State ps;
+    ps.folder = pictures.folder;
+    ps.hover = {PickerControl::Entry, 1};
+    savePicker(ps, pictures, L"picker");
+    ps.selected = 5;
+    ps.scroll = 200;
+    ps.hover = {PickerControl::Open};
+    savePicker(ps, pictures, L"picker_selected");
+    FileListing unreadable;
+    unreadable.folder = L"E:\\";
+    unreadable.failed = true;
+    for (int i = 0; i < 6; ++i) places.push_back({FilePlace::Kind::Drive, std::wstring(1, static_cast<wchar_t>(L'P' + i)) + L":", L"P:\\"});
+    PickerPanel::State failed;
+    failed.folder = unreadable.folder;
+    failed.placeScroll = PickerPanel::maxPlaceScroll(places.size()) / 2;
+    failed.hover = {PickerControl::Cancel};
+    savePicker(failed, unreadable, L"picker_failed");
 
     // Games sheet with the real library (covers download into the cache on first use).
     GameLibrary library;

@@ -30,6 +30,13 @@ ControllerKind controllerKindFromType(std::string_view type);
 // From the controller_type setting: crystal, index or vive; anything else (auto) is Unknown.
 ControllerKind controllerKindFromSetting(std::string_view value);
 
+// Whether base stations do the tracking, from the HMD's tracking style (pvrHmdTrackingStyle). The runtime's
+// enable_lighthouse_tracking doesn't tell: it only says pi_server's Lighthouse driver may load, and reads 1 on
+// headsets that track with their cameras. A controller_type of index or vive means base stations too, since
+// nothing else tracks those.
+constexpr int kTrackingStyleLighthouse = 2;
+bool usesLighthouse(ControllerKind forced, int trackingStyle);
+
 // From the runtime's hand pose to where the laser starts and points (-Z). hand: 0 = left, 1 = right.
 Pose controllerRayOffset(ControllerKind kind, int hand);
 

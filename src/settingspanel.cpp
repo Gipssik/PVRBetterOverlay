@@ -645,7 +645,7 @@ void SettingsPanel::draw(const State& s) {
             drawButton(kSceneryRect, SettingsControl::BackgroundScenery, nullptr, L"Clouds", s.environment && !s.pictureOn, s);
             drawButton(kPictureRect, SettingsControl::BackgroundPicture, nullptr, L"My picture", s.environment && s.pictureOn, s);
             drawButton(kChooseRect, SettingsControl::BackgroundChoose, nullptr,
-                       s.choosingPicture ? L"Choose on your desktop" : L"Choose a picture…", false, s, -1, !s.choosingPicture);
+                       s.choosingPicture ? L"Reading the picture…" : L"Choose a picture…", false, s, -1, !s.choosingPicture);
             drawNote(kPictureNoteRect, s.pictureNote, s.pictureError ? kError : kTextDim);
             drawButton(kClockRect, SettingsControl::Clock12, L"\uE823", s.clock12 ? L"12-hour clock" : L"24-hour clock", false, s);
             drawButton(kRecenterRect, SettingsControl::Recenter, L"", L"Recenter", false, s);       // Location

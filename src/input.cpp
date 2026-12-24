@@ -64,6 +64,8 @@ Quat toQuat(const pvrQuatf& q) { return {q.x, q.y, q.z, q.w}; }
 static_assert(button::kMenu == pvrButton_ApplicationMenu && button::kGrip == pvrButton_Grip &&
               button::kTouchPad == pvrButton_TouchPad && button::kStick == pvrButton_JoyStick && button::kB == pvrButton_B);
 
+static_assert(kTrackingStyleLighthouse == pvrHmdTrackingStyle_Lighthouse);
+
 void adaptInput(ControllerAdapter& adapter, ControllerKind kind, int hand, pvrInputState& input) {
     HandInput raw;
     raw.buttons = input.HandButtons[hand];

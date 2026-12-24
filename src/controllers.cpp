@@ -43,6 +43,10 @@ ControllerKind controllerKindFromSetting(std::string_view value) {
     return ControllerKind::Unknown;
 }
 
+bool usesLighthouse(ControllerKind forced, int trackingStyle) {
+    return forced == ControllerKind::Index || forced == ControllerKind::Vive || trackingStyle == kTrackingStyleLighthouse;
+}
+
 Pose controllerRayOffset(ControllerKind kind, int hand) {
     // The aim poses PimaxXR (the open-source Pimax OpenXR runtime) uses for these controllers, relative to the
     // same hand pose. Given for the left hand; the right one is mirrored.

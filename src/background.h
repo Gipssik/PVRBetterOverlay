@@ -2,9 +2,8 @@
 
 // The user's own picture behind the screens, in place of the cloud scenery.
 //
-// Choosing opens Windows' file dialog (it shows on the desktop, so on the screens in VR). The picture is copied
-// into the overlay's folder, so the original can move or go. Reading and decoding happen on worker threads; only
-// the upload runs on the render thread.
+// The picture is copied into the overlay's folder, so the original can move or go. Reading and decoding happen on
+// worker threads; only the upload runs on the render thread.
 
 #include <d3d11.h>
 
@@ -20,7 +19,7 @@ public:
     Background();
     ~Background();
 
-    void choose();                          // opens the dialog (does nothing while one is open)
+    void choose(const std::wstring& path);    // copies it here if it can be read (does nothing while busy with one)
     void load(const std::wstring& fileName);  // a file in the overlay's folder
     void unload();
 
@@ -30,11 +29,11 @@ public:
     ID3D11ShaderResourceView* srv() const { return m_srv.get(); }
     int width() const { return m_width; }
     int height() const { return m_height; }
-    bool choosing() const;
+    bool choosing() const;  // still reading and copying the last one
     const std::wstring& message() const { return m_message; }  // why the last picture didn't work
 
 private:
-    struct Shared;  // outlives this object while a dialog is open
+    struct Shared;  // outlives this object while a worker is busy
     std::shared_ptr<Shared> m_shared;
     winrt::com_ptr<ID3D11ShaderResourceView> m_srv;
     int m_width = 0, m_height = 0;

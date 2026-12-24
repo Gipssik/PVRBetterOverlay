@@ -68,7 +68,8 @@ like the original, draws it over games and sends the home button to it.
   same way.
 - **Calibrate**: Pimax's room setup and quick floor calibration.
 - **Environment**: calm "above the clouds" scenery while no game is running, or a picture of your own
-  (Settings > Display > Choose a picture): any photo, or a 360° panorama that surrounds you.
+  (Settings > Display > Choose a picture): any photo, or a 360° panorama that surrounds you. You pick it in
+  the overlay itself, with the controllers.
 - **Screen off when idle**: the headset display turns off after Pimax's timeout (2 min by default)
   without movement, like with Pimax's own overlay.
 - **Updates from the headset**: new releases show up in Settings > Updates; "Update now" installs them
@@ -175,7 +176,9 @@ together they're one button and leave the volume alone.
 ### Lighthouse tracking
 
 The overlay follows whatever tracking the Pimax runtime uses, so with base stations set up in Pimax Play it
-needs no setup of its own. It recognizes the controllers when they're first tracked; the differences:
+needs no setup of its own. At startup it asks the runtime whether base stations track the headset. If they do,
+it recognizes the controllers when they're first tracked, and recenters once when the headset's position is
+found; with inside-out tracking none of this runs. The differences between the controllers:
 
 | | Index controllers | Vive wands |
 |---|---|---|
@@ -186,7 +189,8 @@ needs no setup of its own. It recognizes the controllers when they're first trac
 | Home | system button | system button |
 
 The controllers' models come from SteamVR; without them only the lasers show. If the laser points too high or
-low, change `pointer_pitch_deg`; if the controllers aren't recognized, set `controller_type` (both under
+low, change `pointer_pitch_deg`; if the controllers aren't recognized, set `controller_type` to `index` or
+`vive`, which also turns Lighthouse support on whatever the runtime says (both under
 [Configuration](#configuration)). In bug reports, include `overlay.log` from a run of `--probe` with the
 controllers on.
 
@@ -303,7 +307,7 @@ log is `overlay.log` in the same folder; please attach it to bug reports.
 | `clock` | auto | the toolbar's clock: `12`, `24`, or `auto` = as Windows shows the time |
 | `theater_width_m` / `theater_distance_m` | 3.2 / 2.4 | theater screen size and distance |
 | `pointer_pitch_deg` | 0 | tilt the laser if pointing feels off |
-| `controller_type` | auto | `crystal`, `index` or `vive` to override what the Pimax runtime reports (needs an overlay restart) |
+| `controller_type` | auto | `crystal`, `index` or `vive` to override what the Pimax runtime reports; `index` and `vive` also mean base stations (needs an overlay restart) |
 | `pointer_smoothing` | 0.5 | 0 = raw, higher = steadier cursor |
 | `audio_restore_*` | — | the Windows audio defaults to restore (only present after a change from the overlay) |
 | `update_check` | 1 | check GitHub for new releases in the background |
@@ -402,7 +406,7 @@ above were taken): write commands, one per line, to `%LOCALAPPDATA%\PVRBetterOve
 ```
 awake on            keep the display from turning off     controllers off    hide controllers and lasers
 recenter full       face the screens squarely             layout 1.7 1.45    primary width / distance (saved)
-sheet games         games | settings | widgets | windows | none     tab headset        display | overlay | shortcuts | headset | quality | audio | updates | tips
+sheet games         games | settings | widgets | windows | picker | none     tab headset        display | overlay | shortcuts | headset | quality | audio | updates | tips
 quality-view new    main | profiles | new                 game-settings 3    a game's settings page (tile index)
 theater on          on | off                              show on            on | off
 screenshot          right-eye PNG                         record-test        silent 5 s recording

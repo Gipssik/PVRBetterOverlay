@@ -85,6 +85,7 @@ Overlay::~Overlay() {
     m_panel.shutdown();
     m_gamesPanel.shutdown();
     m_settingsPanel.shutdown();
+    m_pickerPanel.shutdown();
     m_keyboardPanel.shutdown();
     m_system.shutdown();
     m_batteries.setActive(false);
@@ -138,7 +139,7 @@ bool Overlay::initialize() {
     m_inputs.start();
     updateInputWanted();
 
-    LOG("tracking: enable_lighthouse_tracking=%d", pvr_getIntConfig(m_session, "enable_lighthouse_tracking", -1));
+    checkTrackingStyle(pvr_getTimeSeconds(m_env));
 
     // The runtime doesn't report display_blank back (reads -1), so after a restart while the screen was
     // off (deploy, crash) nothing would ever switch it on again. Start from a known state: on. The idle
@@ -152,9 +153,11 @@ bool Overlay::initialize() {
     if (!m_eyeLayerOk) LOG("pointer layer unavailable; continuing without lasers");
     const ControllerKind forced = controllerKindFromSetting(winrt::to_string(m_settings.controllerType));
     for (int h = 0; h < 2; ++h) {
-        setControllerKind(h, forced);
+        // Inside-out tracking only knows Pimax's own controllers.
+        const ControllerKind kind = forced == ControllerKind::Unknown && !m_lighthouse ? ControllerKind::Crystal : forced;
+        setControllerKind(h, kind);
         // The Crystal model until the runtime says what the hand holds.
-        if (forced == ControllerKind::Unknown) {
+        if (kind == ControllerKind::Unknown) {
             m_controllers[h] = loadControllerModel(m_device.get(), m_context.get(), ControllerKind::Unknown, h);
         }
     }
@@ -166,6 +169,7 @@ bool Overlay::initialize() {
         m_panelOk = m_panel.initialize(m_session, m_device.get(), m_context.get());
         m_gamesPanelOk = m_gamesPanel.initialize(m_session, m_device.get(), m_context.get());
         m_settingsPanelOk = m_settingsPanel.initialize(m_session, m_device.get(), m_context.get());
+        m_pickerPanelOk = m_pickerPanel.initialize(m_session, m_device.get(), m_context.get());
         m_hudOk = m_hud.initialize(m_session, m_device.get(), m_context.get());
         m_keyboardPanelOk = m_keyboardPanel.initialize(m_session, m_device.get(), m_context.get());
         m_widgetsPanelOk = m_widgetsPanel.initialize(m_session, m_device.get(), m_context.get());
@@ -803,6 +807,7 @@ std::pair<int, int> Overlay::sheetPixels(Sheet sheet) {
         case Sheet::Settings: return {SettingsPanel::kWidth, SettingsPanel::kHeight};
         case Sheet::Widgets: return {WidgetsPanel::kWidth, WidgetsPanel::kHeight};
         case Sheet::Windows: return {WindowsPanel::kWidth, WindowsPanel::kHeight};
+        case Sheet::Picker: return {PickerPanel::kWidth, PickerPanel::kHeight};
         default: return {GamesPanel::kWidth, GamesPanel::kHeight};
     }
 }
@@ -813,6 +818,7 @@ PanelTarget Overlay::computeSheetTarget(const PanelTarget& toolbar) const {
     const bool ok = m_sheetShown == Sheet::Games      ? m_gamesPanelOk
                     : m_sheetShown == Sheet::Widgets ? m_widgetsPanelOk
                     : m_sheetShown == Sheet::Windows ? m_windowsPanelOk
+                    : m_sheetShown == Sheet::Picker  ? m_pickerPanelOk
                                                      : m_settingsPanelOk;
     p.enabled = ok && m_sheetShown != Sheet::None && m_sheetAnim > 0.01f;
     if (!p.enabled) return p;
@@ -891,6 +897,7 @@ void Overlay::openSheet(Sheet sheet) {
                      : sheet == Sheet::Settings ? "settings"
                      : sheet == Sheet::Widgets  ? "widgets"
                      : sheet == Sheet::Windows  ? "windows"
+                     : sheet == Sheet::Picker   ? "file picker"
                                                 : "closed");
     setQualityView(QualityView::Main);  // a half-typed profile name doesn't survive closing
     stopShortcutCapture();
@@ -914,12 +921,95 @@ void Overlay::openSheet(Sheet sheet) {
         // Refresh on open so newly installed games show up; the list from last time shows meanwhile.
         m_games.refresh();
         m_gamesScroll = 0;
-    } else {
+    } else if (sheet == Sheet::Settings) {
         m_quality.refresh();
         m_nextQualityRefresh = 0;
         m_audio.refresh();
         m_nextAudioRefresh = 0;
     }
+}
+
+// ---- The background picture's file picker -----------------------------------------------------------------
+
+void Overlay::openPicker() {
+    if (!m_pickerPanelOk) return;
+    m_pickerPlaceScroll = 0;
+    m_browser.refreshPlaces();
+    // Where it was last time; read again, since the folder may have changed.
+    if (m_browser.folder().empty()) {
+        m_browser.openPictures();
+        m_pickerReadSince = m_frameNow;
+    } else {
+        browse(m_browser.folder());
+    }
+    openSheet(Sheet::Picker);
+}
+
+void Overlay::closePicker() {
+    setSettingsTab(SettingsTab::Display);
+    openSheet(Sheet::Settings);
+}
+
+void Overlay::browse(const std::wstring& folder) {
+    if (folder.empty()) return;
+    m_browser.open(folder);
+    m_pickerReadSince = m_frameNow;
+}
+
+void Overlay::updatePicker() {
+    if (m_browser.poll()) {
+        m_pickerSelected = -1;
+        m_pickerScroll = 0;
+        // A press that began on the old rows would end on another folder's.
+        if (m_sheetShown == Sheet::Picker && m_pickerPressed.control == PickerControl::Entry) m_pickerPressed = {};
+    }
+    m_pickerPlaceScroll = std::clamp(m_pickerPlaceScroll, 0.0f, PickerPanel::maxPlaceScroll(m_browser.places().size()));
+}
+
+void Overlay::activatePicker(const PickerHit& hit) {
+    const auto& entries = m_browser.listing().entries;
+    const auto choose = [&](int index) {
+        if (index < 0 || index >= static_cast<int>(entries.size()) || entries[index].folder) return;
+        m_background.choose(joinPath(m_browser.listing().folder, entries[index].name));
+        closePicker();  // Settings says how it went
+    };
+    switch (hit.control) {
+        case PickerControl::Place:
+            if (hit.index >= 0 && hit.index < static_cast<int>(m_browser.places().size())) browse(m_browser.places()[hit.index].path);
+            break;
+        case PickerControl::Up: browse(parentFolder(m_browser.folder())); break;
+        case PickerControl::Entry:
+            if (hit.index < 0 || hit.index >= static_cast<int>(entries.size())) break;
+            if (entries[hit.index].folder) browse(joinPath(m_browser.listing().folder, entries[hit.index].name));
+            else if (hit.index == m_pickerSelected) choose(hit.index);
+            else m_pickerSelected = hit.index;
+            break;
+        case PickerControl::Open: choose(m_pickerSelected); break;
+        case PickerControl::Cancel: closePicker(); break;
+        case PickerControl::None: break;
+    }
+}
+
+PickerPanel::State Overlay::pickerState() const {
+    constexpr double kSlowSeconds = 0.3;  // most folders are read before "Reading..." could be
+    PickerPanel::State s;
+    s.version = m_browser.version();
+    s.folder = m_browser.folder();
+    s.loading = m_browser.loading();
+    s.slow = s.loading && m_frameNow - m_pickerReadSince > kSlowSeconds;
+    s.selected = m_pickerSelected;
+    s.scroll = m_pickerScroll;
+    s.placeScroll = m_pickerPlaceScroll;
+    s.pressed = m_sheetHand >= 0 ? m_pickerPressed : PickerHit{};
+    for (int pass = 0; pass < 2 && s.hover.control == PickerControl::None; ++pass) {
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            if (r.active == (pass == 0) && r.onPanel && r.panelId == kSheetId) {
+                s.hover = m_pickerPanel.hitTest(r.panelU, r.panelV, s, m_browser.listing(), m_browser.places());
+            }
+        }
+    }
+    return s;
 }
 
 void Overlay::setSettingsTab(SettingsTab tab) {
@@ -1937,6 +2027,14 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
                 pulse(h);
                 continue;
             }
+            if (m_sheetShown == Sheet::Picker) {
+                const PickerHit ph = m_pickerPanel.hitTest(r.panelU, r.panelV, pickerState(), m_browser.listing(), m_browser.places());
+                if (ph.control == PickerControl::None) continue;
+                m_sheetHand = h;
+                m_pickerPressed = ph;
+                pulse(h);
+                continue;
+            }
             if (m_sheetShown == Sheet::Widgets) {
                 const WidgetsHit wh = m_widgetsPanel.hitTest(r.panelU, r.panelV, widgetsState());
                 if (wh.control == WidgetsControl::None) continue;
@@ -2002,6 +2100,16 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
                 m_sheetHand = -1;
                 m_windowsPressed = {};
                 if (stillOn) activateWindows(pressed);
+            }
+        } else if (m_sheetShown == Sheet::Picker) {
+            if (r.triggerReleased || !r.pressed) {
+                const PickerHit pressed = m_pickerPressed;
+                const bool stillOn = r.onPanel && r.panelId == kSheetId && pressed.control != PickerControl::None &&
+                                     m_pickerPanel.hitTest(r.panelU, r.panelV, pickerState(), m_browser.listing(),
+                                                           m_browser.places()) == pressed;
+                m_sheetHand = -1;
+                m_pickerPressed = {};
+                if (stillOn) activatePicker(pressed);
             }
         } else if (m_sheetShown == Sheet::Widgets) {
             if (r.triggerReleased || !r.pressed) {
@@ -2123,6 +2231,17 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
             }
         }
         if (scroll != 0) m_windowsScroll = std::clamp(m_windowsScroll + scroll, 0.0f, WindowsPanel::maxScroll(windowsState()));
+    }
+    // ...the file picker's folder, or its sidebar...
+    if (sheet.enabled && m_sheetShown == Sheet::Picker) {
+        for (int h = 0; h < 2; ++h) {
+            const HandRay& r = m_pointer.ray(h);
+            const float y = input.JoyStick[h].y;
+            if (!r.onPanel || r.panelId != kSheetId || std::fabs(y) <= 0.2f) continue;
+            (PickerPanel::onSidebar(r.panelU) ? m_pickerPlaceScroll : m_pickerScroll) -= y * 1400.0f * dt;
+        }
+        m_pickerScroll = std::clamp(m_pickerScroll, 0.0f, PickerPanel::maxScroll(m_browser.listing().entries.size()));
+        m_pickerPlaceScroll = std::clamp(m_pickerPlaceScroll, 0.0f, PickerPanel::maxPlaceScroll(m_browser.places().size()));
     }
     // ...the Settings sidebar...
     const bool settingsOpen = sheet.enabled && m_sheetShown == Sheet::Settings;
@@ -2416,13 +2535,13 @@ void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, doub
             break;
         case SettingsControl::BackgroundPicture:
             if (m_settings.background.empty()) {
-                m_background.choose();
+                if (!m_background.choosing()) openPicker();
             } else if (!m_background.srv() || !m_settings.environment) {
                 showPicture(true);
                 m_settingsDirtyAt = now;
             }
             break;
-        case SettingsControl::BackgroundChoose: m_background.choose(); break;
+        case SettingsControl::BackgroundChoose: openPicker(); break;
         case SettingsControl::Clock12:
             m_settings.clock = clock12() ? L"24" : L"12";
             m_settingsDirtyAt = now;
@@ -2473,7 +2592,7 @@ Panel::State Overlay::panelState() const {
     s.widgetsOpen = m_sheet == Sheet::Widgets;
     s.windowsOpen = m_sheet == Sheet::Windows;
     s.gamesOpen = m_sheet == Sheet::Games;
-    s.settingsOpen = m_sheet == Sheet::Settings;
+    s.settingsOpen = m_sheet == Sheet::Settings || m_sheet == Sheet::Picker;
     s.theaterOn = m_theater;
     s.passthroughOn = m_passthroughOn;
     s.keyboardOpen = m_keyboardOpen;
@@ -2609,7 +2728,7 @@ SettingsPanel::State Overlay::settingsState() const {
     s.pictureOn = wantPicture();
     s.choosingPicture = m_background.choosing();
     s.pictureError = !s.choosingPicture && !m_background.message().empty();
-    s.pictureNote = s.choosingPicture ? L"Pick a file in the window that opened on your main monitor."
+    s.pictureNote = s.choosingPicture ? L"Reading and copying the picture…"
                     : s.pictureError  ? m_background.message()
                                       : L"Any photo works. A 360° panorama (twice as wide as high) surrounds you.";
     s.clock12 = clock12();
@@ -2934,7 +3053,8 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
     } else if (cmd == "controllers") {
         m_devHideControllers = !on;
     } else if (cmd == "sheet") {
-        openSheet(arg == "games"      ? Sheet::Games
+        if (arg == "picker") openPicker();
+        else openSheet(arg == "games" ? Sheet::Games
                   : arg == "settings" ? Sheet::Settings
                   : arg == "widgets"  ? Sheet::Widgets
                   : arg == "windows"  ? Sheet::Windows
@@ -3457,12 +3577,28 @@ void Overlay::setControllerKind(int hand, ControllerKind kind) {
     m_controllers[hand] = loadControllerModel(m_device.get(), m_context.get(), kind, hand);
 }
 
-// Asks the runtime what a hand holds when it starts being tracked: never every frame, since some controller
+// Whether this is a Lighthouse setup, asked once at startup (a few times if the headset isn't ready to say yet).
+void Overlay::checkTrackingStyle(double now) {
+    constexpr double kRetrySeconds = 2;
+    constexpr int kMaxAsks = 5;
+    if (m_trackingStyleKnown || m_trackingStyleAsks >= kMaxAsks || now < m_nextTrackingStyleAsk) return;
+    ++m_trackingStyleAsks;
+    m_nextTrackingStyleAsk = now + kRetrySeconds;
+    const int style = pvr_getTrackedDeviceIntProperty(m_session, pvrTrackedDevice_HMD,
+                                                      pvrTrackedDeviceProp_Prop_HmdTrackingStyle_Int, -1);
+    m_trackingStyleKnown = style > pvrHmdTrackingStyle_Unknown;
+    m_lighthouse = usesLighthouse(controllerKindFromSetting(winrt::to_string(m_settings.controllerType)), style);
+    LOG("tracking: %s (style %d, enable_lighthouse_tracking %d, controller_type %ls)", m_lighthouse ? "Lighthouse" : "inside-out",
+        style, pvr_getIntConfig(m_session, "enable_lighthouse_tracking", -1), m_settings.controllerType.c_str());
+}
+
+// Lighthouse only: asks the runtime what a hand holds when it starts being tracked: never every frame, since some controller
 // queries stall tracking (see system/pimaxplay.h). An unknown answer keeps the behavior for Crystal controllers.
 void Overlay::updateControllerKinds(const pvrTrackingState& tracking, double now) {
     constexpr double kGoneSeconds = 5;   // untracked this long: another controller may come back
     constexpr double kRetrySeconds = 2;  // the type can be empty for a moment after connecting
     constexpr int kMaxAsks = 5;
+    if (!m_lighthouse) return;
     if (controllerKindFromSetting(winrt::to_string(m_settings.controllerType)) != ControllerKind::Unknown) return;
     for (int h = 0; h < 2; ++h) {
         if ((tracking.HandPoses[h].StatusFlags & pvrStatus_OrientationTracked) == 0) continue;
@@ -3569,6 +3705,7 @@ int Overlay::run() {
         pvr_getTrackingState(m_session, displayTime, &tracking);
         pvrInputState input{};
         m_headPositionTracked = (tracking.HeadPose.StatusFlags & pvrStatus_PositionTracked) != 0;
+        checkTrackingStyle(now);
         updateControllerKinds(tracking, now);
         readInput(input);
         handleSystemButton(input, tracking, now);
@@ -3586,7 +3723,7 @@ int Overlay::run() {
         if ((!m_anchorValid || m_needsMountRecenter) && (tracking.HeadPose.StatusFlags & pvrStatus_OrientationTracked)) {
             recenter(tracking.HeadPose.ThePose);
             m_needsMountRecenter = false;
-        } else if (m_anchorValid && !m_anchorHadPosition && m_headPositionTracked) {
+        } else if (m_lighthouse && m_anchorValid && !m_anchorHadPosition && m_headPositionTracked) {
             // Centered before the position was known: base stations take a moment to find the headset, and the
             // head then jumps to its real place in the room. Follow it once.
             LOG("head position tracked now");
@@ -3776,6 +3913,7 @@ int Overlay::run() {
                 }
                 applyLayoutAdjust(adjust, dt, now);
             }
+            if (m_sheetShown == Sheet::Picker) updatePicker();
             updateUi(sheet, uiInput, tracking.HeadPose.ThePose, dt, now);
             updateKeyboardInput(keyboard, uiInput, now);
             const PanelTarget notice = computeNoticeTarget(toolbar);  // after input: it may have just been raised
@@ -3811,6 +3949,10 @@ int Overlay::run() {
                 sheetReady = m_windowsPanel.update(windowsState());
                 sheetChain = m_windowsPanel.chain();
                 sheetSrv = m_windowsPanel.srv();
+            } else if (sheet.enabled && m_sheetShown == Sheet::Picker) {
+                sheetReady = m_pickerPanel.update(pickerState(), m_browser.listing(), m_browser.places());
+                sheetChain = m_pickerPanel.chain();
+                sheetSrv = m_pickerPanel.srv();
             }
             m_windowGroup.layers.clear();
             if (m_windowsOk) m_windows.layers(m_windowGroup.layers);

@@ -27,6 +27,7 @@
 #include "keyboardpanel.h"
 #include "keyinjector.h"
 #include "panel.h"
+#include "pickerpanel.h"
 #include "quality.h"
 #include "pimaxcapture.h"
 #include "recorder.h"
@@ -84,6 +85,7 @@ private:
     void runDevCommand(const std::string& line, double now, const pvrPosef& head);
     void logStatusChanges(const pvrHmdStatus& status);
     void logButtonChanges(const pvrInputState& input);
+    void checkTrackingStyle(double now);
     void updateControllerKinds(const pvrTrackingState& tracking, double now);
     void setControllerKind(int hand, ControllerKind kind);
     void readInput(pvrInputState& input);  // the runtime's input, as a Crystal controller would report it
@@ -129,7 +131,7 @@ private:
     void stepHeadsetVolume(int direction, double now);
     void pushHud(std::vector<const pvrLayerHeader*>& layerPtrs, const pvrPosef& head, double now);
 
-    enum class Sheet { None, Games, Settings, Widgets, Windows };
+    enum class Sheet { None, Games, Settings, Widgets, Windows, Picker };
 
     // Layout (normal vs theater)
     LayoutParams effectiveLayout() const;
@@ -155,6 +157,13 @@ private:
     Panel::State panelState() const;
     GamesPanel::State gamesState() const;
     SettingsPanel::State settingsState() const;
+    // The background picture's file picker: opens over Settings and goes back there.
+    void openPicker();
+    void closePicker();
+    void browse(const std::wstring& folder);
+    void updatePicker();  // takes in a folder that was read
+    void activatePicker(const PickerHit& hit);
+    PickerPanel::State pickerState() const;
     KeyboardPanel::State keyboardState() const;
     bool updateBadge() const;
 
@@ -284,6 +293,14 @@ private:
     uint64_t m_gameListVersion = 0;
     float m_gamesScroll = 0;       // pixels
 
+    PickerPanel m_pickerPanel;
+    bool m_pickerPanelOk = false;
+    FileBrowser m_browser;
+    PickerHit m_pickerPressed;
+    int m_pickerSelected = -1;  // entry
+    float m_pickerScroll = 0, m_pickerPlaceScroll = 0;  // pixels
+    double m_pickerReadSince = 0;
+
     SettingsPanel m_settingsPanel;
     bool m_settingsPanelOk = false;
     SettingsTab m_settingsTab = SettingsTab::Display;
@@ -378,6 +395,12 @@ private:
     bool m_updateConfirmed = false;
 
     bool m_theater = false;
+    // Base stations track the headset and controllers. Only then is the runtime asked what the hands hold, and
+    // only then do the screens follow the head once when its position is found.
+    bool m_lighthouse = false;
+    bool m_trackingStyleKnown = false;
+    int m_trackingStyleAsks = 0;
+    double m_nextTrackingStyleAsk = 0;
     ControllerModel m_controllers[2];
     ControllerKind m_controllerKind[2] = {ControllerKind::Unknown, ControllerKind::Unknown};
     ControllerAdapter m_controllerAdapter[2];

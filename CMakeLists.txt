@@ -22,6 +22,7 @@ add_executable(overlay WIN32
     src/overlay.cpp
     src/capture.cpp
     src/background.cpp
+    src/filebrowser.cpp src/pickerpanel.cpp
     src/eyelayer.cpp
     src/games.cpp
     src/piservice.cpp
@@ -69,7 +70,7 @@ target_compile_definitions(overlay PRIVATE ${PD_COMMON_DEFS} PD_VERSION="${PROJE
     PD_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} PD_VERSION_MINOR=${PROJECT_VERSION_MINOR} PD_VERSION_PATCH=${PROJECT_VERSION_PATCH})
 # C4505: PVR_API.h defines every API function as static inline.
 target_compile_options(overlay PRIVATE ${PD_COMMON_OPTS} /wd4505)
-target_link_libraries(overlay PRIVATE overlay_core dinput8 dxguid xinput d3d11 dxgi d3dcompiler d2d1 dwrite windowscodecs urlmon mfplat mfreadwrite mfuuid propsys windowsapp shell32 ole32 advapi32 winhttp bcrypt version dwmapi pdh)
+target_link_libraries(overlay PRIVATE overlay_core dinput8 dxguid xinput d3d11 dxgi d3dcompiler d2d1 dwrite windowscodecs urlmon mfplat mfreadwrite mfuuid propsys windowsapp shell32 shlwapi ole32 advapi32 winhttp bcrypt version dwmapi pdh)
 
 enable_testing()
 add_executable(layout_test tests/layout_test.cpp)
@@ -110,6 +111,12 @@ target_compile_definitions(inputcode_test PRIVATE ${PD_COMMON_DEFS})
 target_compile_options(inputcode_test PRIVATE ${PD_COMMON_OPTS})
 target_link_libraries(inputcode_test PRIVATE ole32 user32)
 add_test(NAME inputcode_test COMMAND inputcode_test)
+add_executable(filebrowser_test tests/filebrowser_test.cpp src/filebrowser.cpp)
+target_include_directories(filebrowser_test PRIVATE src)
+target_compile_definitions(filebrowser_test PRIVATE ${PD_COMMON_DEFS})
+target_compile_options(filebrowser_test PRIVATE ${PD_COMMON_OPTS})
+target_link_libraries(filebrowser_test PRIVATE shell32 shlwapi ole32)
+add_test(NAME filebrowser_test COMMAND filebrowser_test)
 add_executable(sim_test tests/sim_test.cpp)
 target_link_libraries(sim_test PRIVATE overlay_core)
 target_compile_options(sim_test PRIVATE ${PD_COMMON_OPTS})
