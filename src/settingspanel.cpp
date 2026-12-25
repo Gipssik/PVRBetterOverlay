@@ -50,10 +50,11 @@ float contentLeft(SettingsTab tab) {
 }
 
 // Overlay tab rows.
-constexpr float kOvHandsFree = 200, kOvScreens = 520, kOvRepair = 790;
-constexpr D2D1_RECT_F kOvHandsFreeText{470, 250, 1540, 470};
-constexpr D2D1_RECT_F kOvScreensText{470, 570, 1540, 700};
-constexpr D2D1_RECT_F kOvRepairText{470, 840, 1540, 980};
+constexpr float kOvHandsFree = 180, kOvScreens = 440, kOvSwipe = 625, kOvRepair = 810;
+constexpr D2D1_RECT_F kOvHandsFreeText{470, 225, 1540, 390};
+constexpr D2D1_RECT_F kOvScreensText{470, 485, 1540, 570};
+constexpr D2D1_RECT_F kOvSwipeText{470, 670, 1540, 755};
+constexpr D2D1_RECT_F kOvRepairText{470, 855, 1540, 980};
 
 // Recording tab: nine rows, closer together than elsewhere.
 constexpr float kRecRow[] = {178, 270, 362, 454, 546, 638, 730, 822, 914};
@@ -362,6 +363,7 @@ SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
         case SettingsTab::Overlay:
             if (s.handsFreeSupported && inside(rowRect(kOvHandsFree), x, y)) return {SettingsControl::HandsFree};
             if (inside(rowRect(kOvScreens), x, y)) return {SettingsControl::ScreensToView};
+            if (inside(rowRect(kOvSwipe), x, y)) return {SettingsControl::SwipeTyping};
             if (s.autoRepairEnabled && inside(rowRect(kOvRepair), x, y)) return {SettingsControl::AutoRepair};
             break;
         case SettingsTab::Recording: {
@@ -951,14 +953,19 @@ void SettingsPanel::drawOverlayTab(const State& s) {
     drawNote(kOvHandsFreeText,
              L"Press both volume buttons: click where you look.\n"
              L"Hold them 1 s: show or hide the overlay. While it's hidden, a press shows it.\n"
-             L"Hold them 2 s: hold down. Drag a slider, move a widget or a window, or hold the mouse button on a screen.\n"
+             L"Hold them 2 s: hold down, to drag a slider, a widget, a window or the mouse.\n"
              L"The controllers take over again as soon as you use them.",
              s.handsFreeSupported ? kTextDim : kTextOff);
     drawToggle(kOvScreens, SettingsControl::ScreensToView, L"Screens to you", s.screensToView, s,
                L"Each time the overlay shows");
     drawNote(kOvScreensText,
-             L"Not a recenter: only the screens and the toolbar come to where you look. Widgets and windows stay where they "
-             L"are. Recenter (or holding Home) moves everything.",
+             L"Only the screens and the toolbar come to where you look. Widgets and windows stay; Recenter (or holding "
+             L"Home) moves everything.",
+             kTextDim);
+    drawToggle(kOvSwipe, SettingsControl::SwipeTyping, L"Swipe typing", s.swipeTyping, s, L"On the virtual keyboard");
+    drawNote(kOvSwipeText,
+             L"Hold the trigger and draw through a word's letters (English, Ukrainian). A letter then types when you let "
+             L"go: for games, switch it off.",
              kTextDim);
     drawToggle(kOvRepair, SettingsControl::AutoRepair, L"Stay installed", s.autoRepair && s.autoRepairEnabled, s,
                L"After Pimax Play updates", s.autoRepairEnabled);
@@ -1097,6 +1104,8 @@ void SettingsPanel::drawTips(const State& s) {
           L"One capital: pull the trigger on Shift, move to the letter, let go. Works with Ctrl / Alt too.",
           L"Click the stick on a key to latch it down; click it again to let go. Latch Ctrl and Shift, "
           L"then press Esc for Ctrl+Shift+Esc.",
+          L"Swipe typing (Overlay tab): hold the trigger and draw through a word's letters. Spaces are added for you.",
+          L"Wrong word? Pick another in the top row, or Backspace deletes it whole. The keyboard learns from both.",
           L"The globe key switches to the next input language (like Win+Space).",
           L"Latched keys let go when the keyboard closes or the overlay hides."}},
         {L"Without controllers",

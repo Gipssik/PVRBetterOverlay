@@ -494,6 +494,7 @@ int runPanelPreview(const std::wstring& outDir) {
                       L"• someone made their first contribution", L"• The release notes scroll"};
     ss.handsFree = true;
     ss.screensToView = false;
+    ss.swipeTyping = true;
     ss.autoRepair = true;
     // Recording: Pimax Play's capture settings.
     auto recChoice = [](std::vector<std::wstring> labels, int selected) {
@@ -857,6 +858,20 @@ int runPanelPreview(const std::wstring& outDir) {
     ks.keys.assign(keyboardKeys().size(), 0);
     saveTextureBmp(device.get(), ctx.get(), keyboard.drawPreview(ks), {KeyboardPanel::kWidth, KeyboardPanel::kHeight},
                    outDir + L"\\keyboard_idle.bmp");
+    // A swipe through "hello", with the words of the one before it.
+    ks.choices = {L"will", L"well", L"we'll", L"Will"};
+    ks.chosen = 1;
+    ks.hoverChoice = 2;
+    for (const SwipePoint p : {SwipePoint{7.3f, 3.5f}, {5.5f, 3.1f}, {4.1f, 2.6f}, {4.4f, 2.8f}, {8.0f, 3.3f}, {10.3f, 3.5f}, {10.1f, 2.6f}}) {
+        ks.trails[1].push_back(p);
+    }
+    saveTextureBmp(device.get(), ctx.get(), keyboard.drawPreview(ks), {KeyboardPanel::kWidth, KeyboardPanel::kHeight},
+                   outDir + L"\\keyboard_swipe.bmp");
+    ks.trails[1].clear();
+    ks.choices = {L"+ Add \u201C\u0440\u043E\u0437\u0440\u044F\u0434\u0436\u0435\u043D\u0438\u0439\u201D"};
+    ks.chosen = ks.hoverChoice = -1;
+    saveTextureBmp(device.get(), ctx.get(), keyboard.drawPreview(ks), {KeyboardPanel::kWidth, KeyboardPanel::kHeight},
+                   outDir + L"\\keyboard_add_word.bmp");
 
     // Games sheet with the real library (covers download into the cache on first use).
     GameLibrary library;

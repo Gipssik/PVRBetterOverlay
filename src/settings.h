@@ -44,6 +44,7 @@ struct Settings {
     // Plugins' shortcuts (set on the plugin's page), by "<plugin id>/<shortcut id>": the same two columns.
     std::map<std::string, std::array<InputCode, 2>> pluginShortcuts;
     bool handsFree = false;        // gaze points, the headset's volume buttons click (Settings > Overlay)
+    bool swipeTyping = false;      // draw words across the virtual keyboard; a letter then types on release
     bool screensToView = false;    // each time the overlay shows, the screens come to where you look
     // Recording and screenshot settings are Pimax Play's own (capturesettings.h), not kept here.
     // Whether the "PVRBetterOverlay Repair" task (run as SYSTEM) links the overlay back in after a Pimax Play

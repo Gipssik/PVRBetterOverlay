@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(PVRBetterOverlay VERSION 0.8.2 LANGUAGES CXX RC)
+project(PVRBetterOverlay VERSION 0.9.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,7 +12,7 @@ set(PD_COMMON_OPTS /W4 /permissive- /EHsc /utf-8 /Zc:__cplusplus /external:W0)
 # Pure math/layout code, no Windows or PVR dependencies, so it can be unit tested.
 add_library(overlay_core STATIC src/layout.cpp src/idle.cpp src/updatecore.cpp src/keyboardlayout.cpp src/pimaxconfig.cpp
     src/fpsmeter.cpp src/windowmatch.cpp src/sim/lmuconvert.cpp src/sim/simcalc.cpp src/sim/trackers.cpp src/sim/simdemo.cpp
-    src/system/pimaxplay.cpp src/system/sysdemo.cpp src/handsfree.cpp src/capturesettings.cpp)
+    src/system/pimaxplay.cpp src/system/sysdemo.cpp src/handsfree.cpp src/capturesettings.cpp src/swipedecoder.cpp src/swipegesture.cpp src/swipelearning.cpp)
 target_include_directories(overlay_core PUBLIC src)
 target_compile_options(overlay_core PRIVATE ${PD_COMMON_OPTS})
 
@@ -58,7 +58,10 @@ add_executable(overlay WIN32
     src/windowhost.cpp
     src/windowbar.cpp
     src/windowspanel.cpp src/noticepanel.cpp src/hudpanel.cpp
+    src/swipetyper.cpp src/swipewords.rc
     src/version.rc)
+set_source_files_properties(src/swipewords.rc PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_SOURCE_DIR}/data/swipe/en.txt;${CMAKE_SOURCE_DIR}/data/swipe/uk.txt;${CMAKE_SOURCE_DIR}/data/swipe/en.pairs.txt;${CMAKE_SOURCE_DIR}/data/swipe/uk.pairs.txt")
 # pi_server.exe launches "<Runtime>\pi_overlay.exe" and the PVR client treats that process as the overlay,
 # so the binary has to carry that name.
 set_target_properties(overlay PROPERTIES OUTPUT_NAME pi_overlay)
@@ -117,6 +120,17 @@ add_executable(capture_test tests/capture_test.cpp)
 target_link_libraries(capture_test PRIVATE overlay_core)
 target_compile_options(capture_test PRIVATE ${PD_COMMON_OPTS})
 add_test(NAME capture_test COMMAND capture_test)
+add_executable(swipe_test tests/swipe_test.cpp)
+target_link_libraries(swipe_test PRIVATE overlay_core)
+target_compile_definitions(swipe_test PRIVATE PD_SWIPE_DATA="${CMAKE_SOURCE_DIR}/data/swipe")
+target_compile_options(swipe_test PRIVATE ${PD_COMMON_OPTS})
+add_test(NAME swipe_test COMMAND swipe_test)
+# The decoder's thread, the word lists inside the exe and the Windows layouts.
+add_executable(swipetyper_test tests/swipetyper_test.cpp src/swipetyper.cpp src/swipewords.rc src/log.cpp)
+target_compile_definitions(swipetyper_test PRIVATE ${PD_COMMON_DEFS})
+target_compile_options(swipetyper_test PRIVATE ${PD_COMMON_OPTS})
+target_link_libraries(swipetyper_test PRIVATE overlay_core user32 shell32 ole32)
+add_test(NAME swipetyper_test COMMAND swipetyper_test)
 # The laser's clicks and drags, with a fake mouse (Windows types and the PVR headers).
 add_executable(input_test tests/input_test.cpp src/input.cpp src/log.cpp)
 target_include_directories(input_test SYSTEM PRIVATE external/PVR)

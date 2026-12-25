@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <string_view>
 #include <vector>
 
 namespace pd {
@@ -25,6 +26,10 @@ public:
     // capital, then Shift goes up). Returns true if it typed a key.
     bool releaseHand(int hand, int overKey, double now);
     void toggleLatch(int key);
+    // Types text as characters, whatever the input language is.
+    void typeText(std::wstring_view text) { replaceText(0, text); }
+    // Backspace `length` times, then the text.
+    void replaceText(size_t length, std::wstring_view text);
     // Next input language, as Win+Space does.
     void switchLanguage();
 
@@ -39,6 +44,7 @@ public:
     bool isDown(int key) const { return key >= 0 && key < static_cast<int>(m_down.size()) && m_down[key]; }
     bool isLatched(int key) const { return key >= 0 && key < static_cast<int>(m_latched.size()) && m_latched[key]; }
     bool shiftDown() const;
+    bool shortcutDown() const;  // Ctrl, Alt or Win: keys pressed now are a shortcut, not text
     bool anyHeld() const;
 
     // Key repeat for a trigger-held key.
