@@ -69,7 +69,6 @@ D2D1_RECT_F shortcutField(int row, int column) {
     const float top = kScTop + row * kScPitch;
     return {kScFieldLeft[column], top, kScFieldRight[column], top + kScRowH};
 }
-D2D1_RECT_F shortcutClear(const D2D1_RECT_F& field) { return {field.right - 62, field.top + 6, field.right - 6, field.bottom - 6}; }
 
 // Display tab buttons.
 constexpr D2D1_RECT_F kCurvedRect{470, 400, 730, 460};
@@ -997,18 +996,8 @@ void SettingsPanel::drawShortcuts(const State& s) {
     brush->SetColor(kTextDim);
     const D2D1_RECT_F header{0, kScHeaderTop, 0, kScHeaderBottom};
     d2d->DrawText(L"Action", 6, m_columnFormat.get(), {kScNameLeft, header.top, kScFieldLeft[0] - 20, header.bottom}, brush);
-    d2d->DrawText(L"Keyboard", 8, m_columnFormat.get(), {kScFieldLeft[0] + 10, header.top, kScFieldRight[0], header.bottom},
-                  brush);
-    {
-        // "Alternative" with what it takes, smaller.
-        winrt::com_ptr<IDWriteTextLayout> layout;
-        const std::wstring text = L"Alternative  key, wheel or gamepad";
-        m_surface.dwrite()->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), m_columnFormat.get(),
-                                             kScFieldRight[1] - kScFieldLeft[1] - 10, header.bottom - header.top, layout.put());
-        layout->SetFontSize(24, {12, static_cast<UINT32>(text.size()) - 12});
-        layout->SetFontWeight(DWRITE_FONT_WEIGHT_NORMAL, {12, static_cast<UINT32>(text.size()) - 12});
-        d2d->DrawTextLayout({kScFieldLeft[1] + 10, header.top}, layout.get(), brush);
-    }
+    drawShortcutHeader(m_surface, {kScFieldLeft[0] + 10, header.top, kScFieldRight[0], header.bottom},
+                       {kScFieldLeft[1] + 10, header.top, kScFieldRight[1], header.bottom}, m_columnFormat.get());
 
     for (int row = 0; row < static_cast<int>(s.shortcuts.size()); ++row) {
         const auto& r = s.shortcuts[row];
@@ -1017,43 +1006,11 @@ void SettingsPanel::drawShortcuts(const State& s) {
         d2d->DrawText(r.name.c_str(), static_cast<UINT32>(r.name.size()), m_listFormat.get(),
                       {kScNameLeft, first.top, kScFieldLeft[0] - 20, first.bottom}, brush);
         for (int column = 0; column < 2; ++column) {
-            const D2D1_RECT_F field = shortcutField(row, column);
-            const int index = row * 2 + column;
-            const bool capturing = s.captureRow == row && s.captureColumn == column;
-            const bool set = !r.keys[column].empty();
-            const bool hover = s.hover.control == SettingsControl::ShortcutField && s.hover.index == index;
-            const bool pressed = s.pressed.control == SettingsControl::ShortcutField && s.pressed.index == index;
-            D2D1_COLOR_F fill{1, 1, 1, hover ? 0.13f : 0.06f};
-            if (capturing) fill = {kAccent.r, kAccent.g, kAccent.b, 0.22f};
-            if (pressed) fill = {kAccent.r, kAccent.g, kAccent.b, 0.45f};
-            brush->SetColor(fill);
-            d2d->FillRoundedRectangle({field, 16, 16}, brush);
-            if (capturing) {
-                brush->SetColor(kAccent);
-                d2d->DrawRoundedRectangle({{field.left + 1.5f, field.top + 1.5f, field.right - 1.5f, field.bottom - 1.5f}, 15, 15},
-                                          brush, 3);
-            }
-            const D2D1_RECT_F text{field.left + 22, field.top, field.right - (set && !capturing ? 70 : 18), field.bottom};
-            if (capturing) {
-                const wchar_t* prompt = column == 0 ? L"Press a key…" : L"Press a key or button…";
-                brush->SetColor(kHighlight);
-                d2d->DrawText(prompt, static_cast<UINT32>(wcslen(prompt)), m_listFormat.get(), text, brush);
-            } else if (set) {
-                brush->SetColor(r.missing[column] ? kTextDim : kText);
-                d2d->DrawText(r.keys[column].c_str(), static_cast<UINT32>(r.keys[column].size()), m_listFormat.get(), text, brush);
-                const D2D1_RECT_F x = shortcutClear(field);
-                const bool xHover = s.hover.control == SettingsControl::ShortcutClear && s.hover.index == index;
-                const bool xPressed = s.pressed.control == SettingsControl::ShortcutClear && s.pressed.index == index;
-                if (xHover || xPressed) {
-                    brush->SetColor(xPressed ? D2D1_COLOR_F{kError.r, kError.g, kError.b, 0.45f} : D2D1_COLOR_F{1, 1, 1, 0.14f});
-                    d2d->FillRoundedRectangle({x, 12, 12}, brush);
-                }
-                brush->SetColor(xHover || xPressed ? kText : kTextDim);
-                d2d->DrawText(L"\uE711", 1, m_smallIconFormat.get(), x, brush);  // Cancel (X)
-            } else {
-                brush->SetColor(kTextOff);
-                d2d->DrawText(L"Not set", 7, m_listFormat.get(), text, brush);
-            }
+            const SettingsHit field{SettingsControl::ShortcutField, row * 2 + column}, clear{SettingsControl::ShortcutClear, row * 2 + column};
+            drawShortcutField(m_surface, shortcutField(row, column), r, column,
+                              {s.captureRow == row && s.captureColumn == column, s.hover == field, s.pressed == field,
+                               s.hover == clear, s.pressed == clear},
+                              m_listFormat.get(), m_smallIconFormat.get());
         }
     }
     drawNote(kScNote, s.shortcutNote, s.shortcutNoteWarn ? kWarn : kTextDim);

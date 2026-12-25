@@ -1,6 +1,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "gamepose.h"
 #include "layout.h"
 
 using namespace pd;
@@ -110,7 +111,25 @@ static void rotationAndYaw() {
     CHECK(near(child.position, {0, 0, 0}));
 }
 
+static void gameRecenter() {
+    const Pose first{quatFromYaw(0.2f) * quatFromAxisAngle({1, 0, 0}, -0.3f), {0.3f, -0.2f, 0.1f}};
+    const Pose second{quatFromYaw(-0.1f), {0.1f, -0.25f, -0.2f}};
+    // Standard: the cockpit goes to the head, upright, wherever it was.
+    Pose p = gamePoseAfterRecenter({}, first, GameRecenterMath::Standard);
+    CHECK(near(p.position, first.position) && near(yawOf(p.orientation), 0.2f, 1e-3f));
+    p = gamePoseAfterRecenter(p, second, GameRecenterMath::Standard);
+    CHECK(near(p.position, second.position) && near(yawOf(p.orientation), -0.1f, 1e-3f));
+    // OpenComposite: the heading is right, the position misses by the turn of the offset...
+    p = gamePoseAfterRecenter({}, first, GameRecenterMath::OpenComposite);
+    CHECK(near(p.position, rotate(quatFromYaw(0.2f), first.position)) && near(yawOf(p.orientation), 0.2f, 1e-3f));
+    CHECK(length(p.position - first.position) > 0.05f);
+    // ...and a second press with the head still gets there.
+    p = gamePoseAfterRecenter(p, first, GameRecenterMath::OpenComposite);
+    CHECK(near(p.position, first.position, 1e-3f) && near(yawOf(p.orientation), 0.2f, 1e-3f));
+}
+
 int main() {
+    gameRecenter();
     projectionMapsFovEdgesToNdc();
     rotationAndYaw();
     singlePrimaryIsCenteredAhead();

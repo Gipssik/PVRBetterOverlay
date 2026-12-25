@@ -107,6 +107,12 @@ static void testPresetBadInput() {
                          p));
     CHECK(!p.widgets["a/b"].placed && approx(p.widgets["a/b"].widthM, 0.3f));
     CHECK(p.widgets["c/d"].placed && p.widgets["c/d"].widthM == 0);
+    // A widget in the game's cockpit survives saving and loading.
+    p.widgets["a/b"].anchor = Anchor::Game;
+    p.widgets["a/b"].placed = true;
+    Preset q;
+    CHECK(presetFromJson(presetToJson(p), q));
+    CHECK(q.widgets["a/b"].anchor == Anchor::Game && q.widgets["a/b"].placed && q.widgets["c/d"].anchor == Anchor::Head);
 }
 
 static void testPresetFileName() {
@@ -206,6 +212,20 @@ static void testManifest() {
     CHECK(fails(R"({"id": "ok", "run": {"exe": "a.exe"}, "settings": [{"id": "u", "choices": ["a", "b"]}, {"id": "u", "choices": ["a", "b"]}],
         "widgets": [{"id": "w", "width": 32, "height": 32}]})"));
     CHECK(fails(R"({"id": "ok", "run": {"exe": "a.exe"}, "settings": "nope", "widgets": [{"id": "w", "width": 32, "height": 32}]})"));
+
+    // Shortcuts the user can bind: in order, with a name.
+    PluginManifest withShortcuts;
+    CHECK(parseManifest(R"({"id": "ok", "run": {"exe": "a.exe"},
+        "shortcuts": [{"id": "zoom", "name": "Zoom", "description": "Closer"}, {"id": "next"}],
+        "widgets": [{"id": "w", "width": 32, "height": 32}]})", withShortcuts, error));
+    CHECK(withShortcuts.shortcuts.size() == 2 && withShortcuts.shortcuts[0].name == L"Zoom" &&
+          withShortcuts.shortcuts[0].description == L"Closer" && withShortcuts.shortcuts[1].name == L"next");
+    CHECK(fails(R"({"id": "ok", "run": {"exe": "a.exe"}, "shortcuts": [{"id": "a"}, {"id": "a"}],
+        "widgets": [{"id": "w", "width": 32, "height": 32}]})"));
+    CHECK(fails(R"({"id": "ok", "run": {"exe": "a.exe"}, "shortcuts": ["a"], "widgets": [{"id": "w", "width": 32, "height": 32}]})"));
+    CHECK(fails(R"({"id": "ok", "run": {"exe": "a.exe"},
+        "shortcuts": [{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "d"}, {"id": "e"}, {"id": "f"}, {"id": "g"}],
+        "widgets": [{"id": "w", "width": 32, "height": 32}]})"));
 }
 
 static std::wstring makeTempPluginDir() {
@@ -239,6 +259,12 @@ static void testFrames() {
 
     host.setFlags("test.frames", "w", PVRBO_SHOWN | PVRBO_EDITING);
     CHECK(h->host_flags == (PVRBO_SHOWN | PVRBO_EDITING));
+
+    // Presses of the plugin's shortcuts are counted, each on its own.
+    host.shortcutPressed("test.frames", 1);
+    host.shortcutPressed("test.frames", 1);
+    host.shortcutPressed("test.frames", 6);  // no such place
+    CHECK(h->shortcut_presses[0] == 0 && h->shortcut_presses[1] == 2 && h->reserved[0] == 0);
 
     uint32_t seq = 0;
     std::vector<uint8_t> got;

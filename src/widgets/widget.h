@@ -38,6 +38,15 @@ struct WidgetInfo {
     bool animated = false;              // redraws at updateHz even when no new data came (moves between samples)
 };
 
+// Something a plugin does at the press of a key or button. The user picks the input on the plugin's page; the overlay
+// reads it together with its own shortcuts and passes the press on.
+struct ShortcutDef {
+    std::string id;            // unique within its plugin
+    std::wstring name;
+    std::wstring description;  // when to set it and what it does
+};
+inline constexpr size_t kMaxPluginShortcuts = 6;  // PVRBO_MAX_SHORTCUTS
+
 struct DrawContext {
     const sim::Snapshot& snapshot;
     const sim::Derived& derived;
@@ -78,8 +87,11 @@ public:
     }
 };
 
-// The racing widgets that come with the overlay ("Sim racing" plugin).
+// The racing widgets that come with the overlay ("Le Mans Ultimate" plugin).
 std::vector<std::unique_ptr<Widget>> makeRacingWidgets();
+// What they can be told with a key or button (WidgetHost::shortcutsOf; the overlay does it).
+inline constexpr const char* kGameRecenterShortcut = "game_recenter";
+const std::vector<ShortcutDef>& racingShortcuts();
 // The PC and headset widgets that come with the overlay ("System" plugin).
 std::vector<std::unique_ptr<Widget>> makeSystemWidgets();
 

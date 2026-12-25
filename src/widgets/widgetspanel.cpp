@@ -37,8 +37,8 @@ constexpr D2D1_RECT_F kResetNote{550, 885, 1540, 975};
 
 // Look.
 constexpr float kThTop = kContent, kThH = 330, kThGap = 20;
-constexpr float kLBackground = 640, kLGaze = 750;
-constexpr D2D1_RECT_F kLookNote{60, 820, 1540, 990};
+constexpr float kLBackground = 630, kLGaze = 735, kLAnchor = 840;
+constexpr D2D1_RECT_F kLookNote{60, 895, 1540, 990};
 
 // Presets.
 constexpr float kPGame = 290;
@@ -52,6 +52,11 @@ constexpr float kPlTop = 470, kPlBottom = 990, kPlPitch = 86, kPlRowH = 76;
 
 // Settings.
 constexpr float kSFirst = 300, kSPitch = 110;
+
+// Shortcuts: a shortcut's name and fields, what it's for below; the note under them all.
+constexpr float kScHeaderTop = 222, kScHeaderBottom = 272, kScTop = 284, kScBottom = 890, kScPitch = 200, kScRowH = 64;
+constexpr float kScLeft[2] = {560, 950}, kScRight[2] = {930, 1540};
+constexpr D2D1_RECT_F kScNote{60, 905, 1540, 985};
 
 // About.
 constexpr D2D1_RECT_F kAboutText{60, 250, 1540, 380};
@@ -127,6 +132,11 @@ D2D1_RECT_F themeCard(int i) {
     return {left, kThTop, left + w, kThTop + kThH};
 }
 
+D2D1_RECT_F shortcutField(int row, int column, float scroll) {
+    const float top = kScTop + row * kScPitch - scroll;
+    return {kScLeft[column], top, kScRight[column], top + kScRowH};
+}
+
 float settingRow(size_t k, float scroll) { return kSFirst + k * kSPitch - scroll; }
 
 int rowsOf(size_t n, size_t columns) { return static_cast<int>((n + columns - 1) / columns); }
@@ -138,6 +148,7 @@ const wchar_t* widgetsTabName(WidgetsTab tab) {
         case WidgetsTab::Look: return L"Look";
         case WidgetsTab::Presets: return L"Presets";
         case WidgetsTab::Settings: return L"Settings";
+        case WidgetsTab::Shortcuts: return L"Shortcuts";
         case WidgetsTab::About: return L"About";
     }
     return L"";
@@ -163,9 +174,11 @@ bool WidgetsPanel::initialize(pvrSessionHandle session, ID3D11Device* device, ID
     m_smallFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     m_choiceFormat = m_surface.makeTextFormat(30, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
     m_fieldFormat = m_surface.makeTextFormat(44, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+    m_keyFormat = m_surface.makeTextFormat(32, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+    m_smallIconFormat = m_surface.makeIconFormat(26);
     const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
     for (IDWriteTextFormat* f : {m_listFormat.get(), m_detailFormat.get(), m_headFormat.get(), m_noteFormat.get(),
-                                 m_cardTitleFormat.get()}) {
+                                 m_cardTitleFormat.get(), m_keyFormat.get()}) {
         winrt::com_ptr<IDWriteInlineObject> ellipsis;
         m_surface.dwrite()->CreateEllipsisTrimmingSign(f, ellipsis.put());
         f->SetTrimming(&trimming, ellipsis.get());
@@ -193,6 +206,7 @@ float WidgetsPanel::maxScroll(const State& s) {
             if (s.tab == WidgetsTab::Widgets) return over(rowsOf(s.widgets.size(), 3) * kWcPitch - kWcGap, kContent, kWcBottom);
             if (s.tab == WidgetsTab::Presets) return over(s.presets.size() * kPlPitch, kPlTop, kPlBottom);
             if (s.tab == WidgetsTab::Settings) return over(kSFirst - kContent + s.settings.size() * kSPitch - kSPitch / 2, kContent, 990);
+            if (s.tab == WidgetsTab::Shortcuts) return over(s.shortcuts.size() * kScPitch, kScTop, kScBottom);
             return 0;
         default: return 0;
     }
@@ -244,6 +258,7 @@ WidgetsHit WidgetsPanel::hitTest(float u, float v, const State& s) const {
                     }
                     if (auto h = choice(kLBackground, 2, WidgetsControl::Background); h.control != WidgetsControl::None) return h;
                     if (inside(rowRect(kLGaze), x, y)) return {WidgetsControl::GazeDim};
+                    if (auto h = choice(kLAnchor, 2, WidgetsControl::AllAnchor); h.control != WidgetsControl::None) return h;
                     break;
                 case WidgetsTab::Presets:
                     if (gameEnabled(s) && inside(rowRect(kPGame), x, y)) return {WidgetsControl::GameLink};
@@ -270,6 +285,16 @@ WidgetsHit WidgetsPanel::hitTest(float u, float v, const State& s) const {
                         }
                     }
                     break;
+                case WidgetsTab::Shortcuts:
+                    if (y < kScTop || y > kScBottom) break;
+                    for (int i = 0; i < static_cast<int>(s.shortcuts.size()) * 2; ++i) {
+                        const D2D1_RECT_F field = shortcutField(i / 2, i % 2, s.scroll);
+                        if (!inside(field, x, y)) continue;
+                        const bool capturing = s.captureRow == i / 2 && s.captureColumn == i % 2;
+                        const bool clear = !capturing && !s.shortcuts[i / 2].keys[i % 2].empty() && inside(shortcutClear(field), x, y);
+                        return {clear ? WidgetsControl::ShortcutClear : WidgetsControl::ShortcutField, i};
+                    }
+                    break;
                 case WidgetsTab::About:
                     if (!s.removable) break;
                     if (s.removeConfirm) {
@@ -283,7 +308,7 @@ WidgetsHit WidgetsPanel::hitTest(float u, float v, const State& s) const {
             break;
         }
         case WidgetsView::Widget: {
-            if (auto h = choice(kWAnchor, 2, WidgetsControl::Anchor); h.control != WidgetsControl::None) return h;
+            if (auto h = choice(kWAnchor, 3, WidgetsControl::Anchor); h.control != WidgetsControl::None) return h;
             if (auto h = choice(kWOpacity, 4, WidgetsControl::Opacity); h.control != WidgetsControl::None) return h;
             if (inside(rowRect(kWLocked), x, y)) return {WidgetsControl::Locked};
             for (size_t k = 0; k < s.options.size() && k < 3; ++k) {
@@ -562,7 +587,7 @@ void WidgetsPanel::drawWidgets(const State& s) {
 
 void WidgetsPanel::drawWidget(const State& s) {
     drawText(s.widgetDescription, kDescRect, m_paraFormat.get(), kTextDim);
-    drawChoice(kWAnchor, WidgetsControl::Anchor, L"Stays", {L"In place", L"With your head"}, s.anchor, s);
+    drawChoice(kWAnchor, WidgetsControl::Anchor, L"Stays", {L"In place", L"In the game", L"With your head"}, s.anchor, s);
     drawChoice(kWOpacity, WidgetsControl::Opacity, L"Opacity", {L"100%", L"85%", L"70%", L"50%"}, s.opacity, s);
     drawToggleRow(kWLocked, WidgetsControl::Locked, L"Locked", s.locked, s, L"Can't be grabbed by accident");
     for (size_t k = 0; k < s.options.size() && k < 3; ++k) {
@@ -594,6 +619,7 @@ void WidgetsPanel::drawLook(const State& s) {
     }
     drawChoice(kLBackground, WidgetsControl::Background, L"Background", {L"Panel", L"Transparent"}, s.transparent ? 1 : 0, s);
     drawToggleRow(kLGaze, WidgetsControl::GazeDim, L"Gaze dimming", s.gazeDim, s, L"Widgets you don't look at fade back");
+    drawChoice(kLAnchor, WidgetsControl::AllAnchor, L"All widgets stay", {L"In place", L"In the game"}, s.allAnchor, s);
     drawText(s.drawsItself ? L"This plugin draws its widgets itself: it's told the theme and decides how to follow it."
                            : L"Each theme shows as much as it has room for: the same widget can be larger or smaller in "
                              L"another theme, in the same place.",
@@ -662,6 +688,29 @@ void WidgetsPanel::drawSettings(const State& s) {
         drawChoice(y, WidgetsControl::Setting, o.label, o.choices, o.selected, s, static_cast<int>(k) * 16);
     }
     d2d->PopAxisAlignedClip();
+}
+
+void WidgetsPanel::drawShortcuts(const State& s) {
+    drawShortcutHeader(m_surface, {kScLeft[0] + 10, kScHeaderTop, kScRight[0], kScHeaderBottom},
+                       {kScLeft[1] + 10, kScHeaderTop, kScRight[1], kScHeaderBottom}, m_noteFormat.get());
+    auto* d2d = m_surface.d2d();
+    d2d->PushAxisAlignedClip({0, kScTop, kWidth, kScBottom}, D2D1_ANTIALIAS_MODE_ALIASED);
+    for (int row = 0; row < static_cast<int>(s.shortcuts.size()); ++row) {
+        const ShortcutRow& r = s.shortcuts[row];
+        const D2D1_RECT_F first = shortcutField(row, 0, s.scroll);
+        if (first.top > kScBottom || first.top + kScPitch < kScTop) continue;
+        drawText(r.name, {kLabelLeft, first.top, kScLeft[0] - 20, first.bottom}, m_keyFormat.get(), kText);
+        for (int column = 0; column < 2; ++column) {
+            const WidgetsHit field{WidgetsControl::ShortcutField, row * 2 + column}, clear{WidgetsControl::ShortcutClear, row * 2 + column};
+            drawShortcutField(m_surface, shortcutField(row, column, s.scroll), r, column,
+                              {s.captureRow == row && s.captureColumn == column, s.hover == field, s.pressed == field,
+                               s.hover == clear, s.pressed == clear},
+                              m_keyFormat.get(), m_smallIconFormat.get());
+        }
+        drawText(r.description, {kLabelLeft, first.bottom + 10, kRight, first.top + kScPitch - 14}, m_smallFormat.get(), kTextDim);
+    }
+    d2d->PopAxisAlignedClip();
+    drawText(s.shortcutNote, kScNote, m_paraFormat.get(), s.shortcutNoteWarn ? kWarn : kTextDim);
 }
 
 void WidgetsPanel::drawAbout(const State& s) {
@@ -755,6 +804,7 @@ void WidgetsPanel::draw(const State& s) {
             case WidgetsTab::Look: drawLook(s); break;
             case WidgetsTab::Presets: drawPresets(s); break;
             case WidgetsTab::Settings: drawSettings(s); break;
+            case WidgetsTab::Shortcuts: drawShortcuts(s); break;
             case WidgetsTab::About: drawAbout(s); break;
         }
         return;

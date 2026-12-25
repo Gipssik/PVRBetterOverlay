@@ -37,6 +37,7 @@ add_executable(overlay WIN32
     src/uisurface.cpp
     src/log.cpp
     src/settings.cpp
+    src/shortcutfield.cpp
     src/inputcode.cpp
     src/inputwatcher.cpp
     src/diagnostics.cpp
@@ -94,7 +95,7 @@ add_executable(handsfree_test tests/handsfree_test.cpp)
 target_link_libraries(handsfree_test PRIVATE overlay_core)
 target_compile_options(handsfree_test PRIVATE ${PD_COMMON_OPTS})
 add_test(NAME handsfree_test COMMAND handsfree_test)
-add_executable(inputcode_test tests/inputcode_test.cpp src/inputcode.cpp)
+add_executable(inputcode_test tests/inputcode_test.cpp src/inputcode.cpp src/settings.cpp)
 target_include_directories(inputcode_test PRIVATE src)
 target_compile_definitions(inputcode_test PRIVATE ${PD_COMMON_DEFS})
 target_compile_options(inputcode_test PRIVATE ${PD_COMMON_OPTS})

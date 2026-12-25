@@ -3,7 +3,9 @@
 #include <windows.h>
 #include <d3d11.h>
 
+#include <array>
 #include <deque>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -14,6 +16,7 @@
 #include "capture.h"
 #include "eyelayer.h"
 #include "fpsmeter.h"
+#include "gamepose.h"
 #include "input.h"
 #include "models.h"
 #include "gamespanel.h"
@@ -75,6 +78,7 @@ private:
     void updateMipCopies();
     bool ensureContentLayer();
     void recenter(const pvrPosef& head);                     // only the overlay
+    void gameRecentered(const pvrPosef& head);              // the game recentered by itself: follow it
     void recenterRuntime(const pvrPosef& head, double now);  // the overlay, the game and SteamVR
     void handleSystemButton(const pvrInputState& input, const pvrTrackingState& tracking, double now);
     void watchVisibleApp(double now);
@@ -110,7 +114,15 @@ private:
     void updateShortcuts(const pvrPosef& head, double now);
     void runShortcut(Shortcut shortcut, const pvrPosef& head);
     void updateInputWanted();
-    void startShortcutCapture(int row, int column, double now);
+    // `plugin` empty: a row of Settings > Shortcuts; else of that plugin's Shortcuts tab.
+    void shortcutFieldClicked(const std::string& plugin, int row, int column, double now);
+    void clearShortcut(const std::string& plugin, int row, int column);
+    std::array<InputCode, 2>* shortcutBinding(const std::string& plugin, int row);  // null: no such row
+    std::wstring shortcutName(const std::string& plugin, int row) const;
+    void runPluginShortcut(const std::string& plugin, size_t index, const pvrPosef& head);
+    ShortcutRow shortcutRow(const std::wstring& name, const std::array<InputCode, 2>& codes, std::wstring& missing) const;
+    std::wstring shortcutNoteText(const std::wstring& missing, bool& warn) const;
+    void startShortcutCapture(const std::string& plugin, int row, int column, double now);
     void stopShortcutCapture();
     bool shortcutMatches(const InputCode& binding, const InputCode& pressed) const;
 
@@ -400,6 +412,11 @@ private:
     double m_nextIdleSample = 0;
     double m_nextIdleConfigRead = 0;
 
+    // The cockpit of the game in front, in tracking space (gamepose.h): the tracking origin until the game
+    // recenters by itself. By process, so another app in front for a moment doesn't lose it.
+    std::map<uint32_t, Pose> m_gamePoses;
+    GameRecenterMath m_gameRecenterMath = GameRecenterMath::Standard;
+
     Pose m_anchor;
     bool m_anchorValid = false;
     // Where the screens, toolbar and sheets are: the recentered pose, or where you looked when the overlay last
@@ -410,6 +427,7 @@ private:
 
     // Shortcuts.
     InputWatcher m_inputs;
+    std::string m_capturePlugin;                  // whose row (empty: ours)
     int m_captureRow = -1, m_captureColumn = -1;  // waiting for a key / button for this field
     double m_captureUntil = 0;
     std::wstring m_shortcutNote;

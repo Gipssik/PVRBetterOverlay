@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "shortcutfield.h"
 #include "uisurface.h"
 #include "widgets/canvas.h"
 #include "widgets/widget.h"
@@ -43,6 +44,7 @@ enum class WidgetsControl {
     Style,         // index = theme
     Background,    // index = 0 panel, 1 transparent
     GazeDim,
+    AllAnchor,     // index = 0 in place, 1 in the game: every widget of the plugin not on your head
     GameLink,
     PresetItem,    // index = row
     PresetDelete,  // index = row
@@ -52,6 +54,8 @@ enum class WidgetsControl {
     NameCreate,
     NameCancel,
     Setting,       // index = setting * 16 + choice
+    ShortcutField,  // index = row * 2 + column (0 keyboard, 1 alternative)
+    ShortcutClear,
     Remove,
     ImportItem,    // index = row
 };
@@ -62,7 +66,7 @@ struct WidgetsHit {
     bool operator==(const WidgetsHit&) const = default;
 };
 
-enum class WidgetsTab { Widgets, Look, Presets, Settings, About };
+enum class WidgetsTab { Widgets, Look, Presets, Settings, Shortcuts, About };
 enum class WidgetsView { Plugins, Plugin, Widget, NewPreset, Import };
 const wchar_t* widgetsTabName(WidgetsTab tab);
 
@@ -122,6 +126,7 @@ public:
         int style = 0;
         bool transparent = false;
         bool gazeDim = false;
+        int allAnchor = -1;        // where its widgets not on your head stay (-1 = not all the same)
         bool drawsItself = false;  // an external plugin: the theme is a hint it may follow
         // Presets
         std::wstring gameName;  // in front now ("" = none)
@@ -136,6 +141,11 @@ public:
         bool newNameError = false;
         // Settings
         std::vector<Option> settings;
+        // Shortcuts
+        std::vector<ShortcutRow> shortcuts;
+        int captureRow = -1, captureColumn = -1;  // this field waits for a key or button
+        std::wstring shortcutNote;
+        bool shortcutNoteWarn = false;
         // About
         std::wstring aboutText;
         std::vector<AboutRow> about;
@@ -180,6 +190,7 @@ private:
     void drawLook(const State& s);
     void drawPresets(const State& s);
     void drawSettings(const State& s);
+    void drawShortcuts(const State& s);
     void drawAbout(const State& s);
     void drawNewPreset(const State& s);
     void drawImport(const State& s);
@@ -197,7 +208,7 @@ private:
     UiSurface m_surface;
     winrt::com_ptr<IDWriteTextFormat> m_tabFormat, m_labelFormat, m_buttonFormat, m_noteFormat, m_iconFormat,
         m_listFormat, m_detailFormat, m_headFormat, m_paraFormat, m_choiceFormat, m_fieldFormat, m_closeIconFormat,
-        m_smallFormat, m_cardTitleFormat;
+        m_smallFormat, m_cardTitleFormat, m_keyFormat, m_smallIconFormat;
     State m_drawn;
     bool m_hasImage = false;
     ThumbnailPainter m_painter;

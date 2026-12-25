@@ -159,6 +159,7 @@ bool Overlay::initialize() {
         m_keyboardPanelOk = m_keyboardPanel.initialize(m_session, m_device.get(), m_context.get());
         m_widgetsPanelOk = m_widgetsPanel.initialize(m_session, m_device.get(), m_context.get());
         m_widgetsOk = m_widgets.initialize(m_session, m_device.get(), m_context.get());
+        updateInputWanted();  // the plugins' shortcuts too
         m_widgetsPanel.setThumbnailPainter([this](const std::string& key, widgets::Canvas& cv) { m_widgets.paintThumbnail(key, cv); });
         m_windowsPanelOk = m_windowsPanel.initialize(m_session, m_device.get(), m_context.get());
         m_noticeOk = m_notice.initialize(m_session, m_device.get(), m_context.get());
@@ -354,6 +355,15 @@ void Overlay::recenterRuntime(const pvrPosef& head, double now) {
     LOG("runtime recenter -> %d", r);
     // It moves the tracking space under our anchor too: the frame loop anchors again in the new one.
     if (r == pvr_success) m_reanchorUntil = now + kReanchorSeconds;
+}
+
+void Overlay::gameRecentered(const pvrPosef& head) {
+    recenter(head);
+    if (m_otherAppPid == 0) return;
+    Pose& game = m_gamePoses[m_otherAppPid];
+    game = gamePoseAfterRecenter(game, fromPvr(head), m_gameRecenterMath);
+    LOG("the game recentered itself: cockpit at (%.3f, %.3f, %.3f) yaw %.1f deg", game.position.x, game.position.y,
+        game.position.z, yawOf(game.orientation) * 180.0f / kPi);
 }
 
 void Overlay::setVisible(bool visible, const char* reason) {
@@ -1241,11 +1251,23 @@ static std::wstring gameDisplayName(const std::wstring& path) {
     return name;
 }
 
+// Whether an OpenVR game runs on OpenComposite: its folder has OpenComposite's openvr_api.dll in place of Valve's.
+static bool usesOpenComposite(const std::wstring& gamePath) {
+    const std::wstring dll = gamePath.substr(0, gamePath.find_last_of(L"\\/") + 1) + L"openvr_api.dll";
+    FILE* f = _wfsopen(dll.c_str(), L"rb", _SH_DENYNO);
+    if (!f) return false;
+    std::string data(16 * 1024 * 1024, '\0');
+    data.resize(fread(data.data(), 1, data.size(), f));
+    fclose(f);
+    return data.find("OpenComposite") != std::string::npos;
+}
+
 void Overlay::updateGameExe() {
     if (m_otherAppPid == m_gameExePid) return;
     m_gameExePid = m_otherAppPid;
     m_gameExe.clear();
     m_gameName.clear();
+    m_gameRecenterMath = GameRecenterMath::Standard;
     if (!m_otherAppPid) return;
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, m_otherAppPid);
     if (!process) return;
@@ -1257,7 +1279,10 @@ void Overlay::updateGameExe() {
         for (auto& c : exe) c = static_cast<wchar_t>(towlower(c));
         m_gameExe = exe;
         m_gameName = gameDisplayName(std::wstring(path, size));
-        LOG("game in front: %ls (pid %u, \"%ls\")", m_gameExe.c_str(), m_otherAppPid, m_gameName.c_str());
+        const bool openComposite = usesOpenComposite(std::wstring(path, size));
+        if (openComposite) m_gameRecenterMath = GameRecenterMath::OpenComposite;
+        LOG("game in front: %ls (pid %u, \"%ls\"%s)", m_gameExe.c_str(), m_otherAppPid, m_gameName.c_str(),
+            openComposite ? ", OpenComposite" : "");
     }
     CloseHandle(process);
 }
@@ -1316,6 +1341,7 @@ void Overlay::pushWidgetLayers(std::vector<const pvrLayerHeader*>& layerPtrs, si
 
 void Overlay::setWidgetsView(WidgetsView view) {
     if (view == m_widgetsView) return;
+    stopShortcutCapture();
     if (m_widgetsView == WidgetsView::NewPreset) {
         m_keys.setCapture(nullptr);
         if (m_keyboardForName) setKeyboardOpen(false);
@@ -1378,12 +1404,15 @@ void Overlay::activateWidgets(const WidgetsHit& hit) {
         case WidgetsControl::PluginToggle:
             if (hit.index >= 0 && hit.index < static_cast<int>(plugins.size())) {
                 m_widgets.setPluginEnabled(plugins[hit.index].id, !plugins[hit.index].enabled);
+                updateInputWanted();
             }
             break;
         case WidgetsControl::PluginSwitch:
             m_widgets.setPluginEnabled(m_pluginPage, !m_widgets.pluginEnabled(m_pluginPage));
+            updateInputWanted();
             break;
         case WidgetsControl::Tab:
+            stopShortcutCapture();
             m_widgetsTab = static_cast<WidgetsTab>(std::clamp(hit.index, 0, static_cast<int>(WidgetsTab::About)));
             m_widgetsScroll = 0;
             m_deletePreset = -1;
@@ -1400,7 +1429,7 @@ void Overlay::activateWidgets(const WidgetsHit& hit) {
             }
             break;
         case WidgetsControl::Anchor:
-            if (pageValid) m_widgets.setAnchor(m_widgetPage, hit.index == 1 ? widgets::Anchor::Head : widgets::Anchor::World);
+            if (pageValid) m_widgets.setAnchor(m_widgetPage, static_cast<widgets::Anchor>(hit.index));
             break;
         case WidgetsControl::Opacity:
             if (pageValid) m_widgets.setOpacity(m_widgetPage, hit.index);
@@ -1418,6 +1447,7 @@ void Overlay::activateWidgets(const WidgetsHit& hit) {
             m_widgets.setStyle(m_pluginPage, static_cast<widgets::Style>(std::clamp(hit.index, 0, widgets::kStyleCount - 1)));
             break;
         case WidgetsControl::Background: m_widgets.setTransparent(m_pluginPage, hit.index == 1); break;
+        case WidgetsControl::AllAnchor: m_widgets.setAllAnchors(m_pluginPage, static_cast<widgets::Anchor>(hit.index)); break;
         case WidgetsControl::GazeDim: m_widgets.setGazeDim(m_pluginPage, !preset.gazeDim); break;
         case WidgetsControl::GameLink:
             if (!m_gameExe.empty()) {
@@ -1435,6 +1465,8 @@ void Overlay::activateWidgets(const WidgetsHit& hit) {
         case WidgetsControl::Setting:
             m_widgets.setSetting(m_pluginPage, static_cast<size_t>(hit.index / 16), hit.index % 16);
             break;
+        case WidgetsControl::ShortcutField: shortcutFieldClicked(m_pluginPage, hit.index / 2, hit.index % 2, m_frameNow); break;
+        case WidgetsControl::ShortcutClear: clearShortcut(m_pluginPage, hit.index / 2, hit.index % 2); break;
         case WidgetsControl::Remove: m_removeConfirm = true; break;
         case WidgetsControl::Confirm:
             if (m_widgetsTab == WidgetsTab::Presets && m_deletePreset >= 0 && m_deletePreset < static_cast<int>(names.size())) {
@@ -1443,6 +1475,9 @@ void Overlay::activateWidgets(const WidgetsHit& hit) {
                 bool ok = false;
                 const std::wstring message = m_widgets.removePlugin(m_pluginPage, ok);
                 if (ok) {
+                    std::erase_if(m_settings.pluginShortcuts, [&](const auto& s) { return s.first.rfind(m_pluginPage + "/", 0) == 0; });
+                    m_settings.save(m_settingsPath);
+                    updateInputWanted();
                     setWidgetsView(WidgetsView::Plugins);
                     m_pluginPage.clear();
                 }
@@ -1510,18 +1545,25 @@ WidgetsPanel::State Overlay::widgetsState() const {
         s.pluginOn = page->enabled;
         s.tabs = {WidgetsTab::Widgets, WidgetsTab::Look, WidgetsTab::Presets};
         if (page->hasSettings) s.tabs.push_back(WidgetsTab::Settings);
+        if (!m_widgets.shortcutsOf(id).empty()) s.tabs.push_back(WidgetsTab::Shortcuts);
         s.tabs.push_back(WidgetsTab::About);
         if (std::find(s.tabs.begin(), s.tabs.end(), s.tab) == s.tabs.end()) s.tab = WidgetsTab::Widgets;
 
+        bool firstAnchor = true;
         for (const size_t i : m_widgets.entriesOf(id)) {
             const auto& p = m_widgets.placement(i);
             WidgetsPanel::WidgetCard card;
             card.name = m_widgets.info(i).name;
             card.on = p.enabled;
-            card.detail = p.anchor == widgets::Anchor::Head ? L"With your head" : L"In place";
+            card.detail = widgets::anchorName(p.anchor);
             if (p.locked) card.detail += L" · locked";
             if (s.tab == WidgetsTab::Widgets && s.view == WidgetsView::Plugin) card.thumb = m_widgets.widgetThumbnail(i);
             s.widgets.push_back(card);
+            if (p.anchor != widgets::Anchor::Head) {
+                const int anchor = static_cast<int>(p.anchor);
+                s.allAnchor = firstAnchor || s.allAnchor == anchor ? anchor : -1;
+                firstAnchor = false;
+            }
         }
 
         const auto& preset = m_widgets.preset(id);
@@ -1550,6 +1592,22 @@ WidgetsPanel::State Overlay::widgetsState() const {
         const auto& defs = m_widgets.settingsOf(id);
         for (size_t k = 0; k < defs.size(); ++k) s.settings.push_back({defs[k].label, defs[k].choices, m_widgets.setting(id, k)});
 
+        if (s.tab == WidgetsTab::Shortcuts) {
+            std::wstring missing;
+            for (const auto& def : m_widgets.shortcutsOf(id)) {
+                const auto it = m_settings.pluginShortcuts.find(id + "/" + def.id);
+                s.shortcuts.push_back(shortcutRow(def.name, it != m_settings.pluginShortcuts.end() ? it->second : std::array<InputCode, 2>{}, missing));
+                s.shortcuts.back().description = def.description;
+            }
+            if (m_capturePlugin == id) {
+                s.captureRow = m_captureRow;
+                s.captureColumn = m_captureColumn;
+            }
+            s.shortcutNote = !page->enabled && m_captureRow < 0 ? L"This plugin is off: its shortcuts do nothing until you switch it on."
+                                                               : shortcutNoteText(missing, s.shortcutNoteWarn);
+            if (s.shortcutNote.empty()) s.shortcutNote = L"Shortcuts work over games too. The game still gets the key or button.";
+        }
+
         s.aboutText = page->description.empty() ? L"No description." : page->description;
         if (page->builtin) {
             s.about.push_back({L"Comes with", L"PVRBetterOverlay"});
@@ -1568,7 +1626,7 @@ WidgetsPanel::State Overlay::widgetsState() const {
         const auto& p = m_widgets.placement(m_widgetPage);
         s.widgetName = info.name;
         s.widgetDescription = info.description;
-        s.anchor = p.anchor == widgets::Anchor::Head ? 1 : 0;
+        s.anchor = static_cast<int>(p.anchor);
         s.opacity = p.opacity;
         s.locked = p.locked;
         for (const auto& o : info.options) {
@@ -2257,25 +2315,10 @@ void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, doub
             LOG("screens to you %s", m_settings.screensToView ? "on" : "off");
             break;
         case SettingsControl::ShortcutField: {
-            const int row = hit.index / 2, column = hit.index % 2;
-            if (row == m_captureRow && column == m_captureColumn) {
-                stopShortcutCapture();
-            } else {
-                startShortcutCapture(row, column, now);
-            }
+            shortcutFieldClicked({}, hit.index / 2, hit.index % 2, now);
             break;
         }
-        case SettingsControl::ShortcutClear: {
-            const size_t row = static_cast<size_t>(hit.index / 2);
-            const int column = hit.index % 2;
-            if (row < kShortcutCount) {
-                LOG("shortcut: %ls cleared (%s)", shortcutLabel(static_cast<Shortcut>(row)), column == 0 ? "keyboard" : "alternative");
-                m_settings.shortcuts[row][column] = {};
-                m_settings.save(m_settingsPath);
-                updateInputWanted();
-            }
-            break;
-        }
+        case SettingsControl::ShortcutClear: clearShortcut({}, hit.index / 2, hit.index % 2); break;
         case SettingsControl::HeadsetMute:
             m_headsetVolume.setMuted(!m_headsetVolume.muted());
             LOG("audio: headset %s", m_headsetVolume.muted() ? "muted" : "unmuted");
@@ -2510,15 +2553,7 @@ SettingsPanel::State Overlay::settingsState() const {
     if (m_settingsTab == SettingsTab::Shortcuts) {
         std::wstring missing;
         for (size_t i = 0; i < kShortcutCount; ++i) {
-            SettingsPanel::ShortcutRow row;
-            row.name = shortcutLabel(static_cast<Shortcut>(i));
-            for (int c = 0; c < 2; ++c) {
-                const InputCode& code = m_settings.shortcuts[i][c];
-                row.keys[c] = describeInput(code);
-                row.missing[c] = code.kind == InputCode::Kind::Joystick && !m_inputs.connected(code.instance);
-                if (row.missing[c] && missing.empty()) missing = code.deviceName;
-            }
-            s.shortcuts.push_back(std::move(row));
+            s.shortcuts.push_back(shortcutRow(shortcutLabel(static_cast<Shortcut>(i)), m_settings.shortcuts[i], missing));
         }
         if (m_devShortcutsDemo) {
             // For screenshots: what a set-up tab looks like, without touching the saved shortcuts.
@@ -2540,17 +2575,10 @@ SettingsPanel::State Overlay::settingsState() const {
         }
         s.captureRow = m_captureRow;
         s.captureColumn = m_captureColumn;
-        if (m_captureRow >= 0) {
-            s.shortcutNote = m_captureColumn == 0 ? L"Press the key (with Ctrl, Alt, Shift or Win if you like). Esc or a click on the field cancels."
-                                                  : L"Press a key, or a button on a wheel, button box or gamepad. Esc or a click on the field cancels.";
-        } else if (m_frameNow < m_shortcutNoteUntil) {
-            s.shortcutNote = m_shortcutNote;
-            s.shortcutNoteWarn = m_shortcutNoteWarn;
-        } else if (!missing.empty()) {
-            s.shortcutNote = missing + L" isn't plugged in: its shortcuts work again once it is.";
-            s.shortcutNoteWarn = true;
-        } else {
-            s.shortcutNote = L"Shortcuts work over games too. The game still gets the key or button, so pick one it doesn't use.";
+        s.shortcutNote = shortcutNoteText(missing, s.shortcutNoteWarn);
+        if (s.shortcutNote.empty()) {
+            s.shortcutNote = L"Shortcuts work over games too. The game still gets the key or button, so pick one it doesn't use. "
+                             L"Plugins have theirs on their own pages.";
         }
     }
     s.pressed = m_sheetHand >= 0 ? m_sheetPressed : SettingsHit{};
@@ -2918,6 +2946,7 @@ void Overlay::runDevCommand(const std::string& line, double now, const pvrPosef&
         openPluginPage(id, tab == "look"       ? WidgetsTab::Look
                            : tab == "presets"  ? WidgetsTab::Presets
                            : tab == "settings" ? WidgetsTab::Settings
+                           : tab == "shortcuts" ? WidgetsTab::Shortcuts
                            : tab == "about"    ? WidgetsTab::About
                                                : WidgetsTab::Widgets);
     } else if (cmd == "plugins") {
@@ -3023,12 +3052,59 @@ void Overlay::logStatusChanges(const pvrHmdStatus& s) {
 
 // ---- Shortcuts ------------------------------------------------------------------------------------------
 
+std::array<InputCode, 2>* Overlay::shortcutBinding(const std::string& plugin, int row) {
+    if (row < 0) return nullptr;
+    if (plugin.empty()) return row < static_cast<int>(kShortcutCount) ? &m_settings.shortcuts[row] : nullptr;
+    const auto& defs = m_widgets.shortcutsOf(plugin);
+    return row < static_cast<int>(defs.size()) ? &m_settings.pluginShortcuts[plugin + "/" + defs[row].id] : nullptr;
+}
+
+std::wstring Overlay::shortcutName(const std::string& plugin, int row) const {
+    if (plugin.empty()) return shortcutLabel(static_cast<Shortcut>(row));
+    return m_widgets.pluginTitle(plugin) + L": " + m_widgets.shortcutsOf(plugin)[row].name;
+}
+
+ShortcutRow Overlay::shortcutRow(const std::wstring& name, const std::array<InputCode, 2>& codes, std::wstring& missing) const {
+    ShortcutRow row;
+    row.name = name;
+    for (int c = 0; c < 2; ++c) {
+        row.keys[c] = describeInput(codes[c]);
+        row.missing[c] = codes[c].kind == InputCode::Kind::Joystick && !m_inputs.connected(codes[c].instance);
+        if (row.missing[c] && missing.empty()) missing = codes[c].deviceName;
+    }
+    return row;
+}
+
+std::wstring Overlay::shortcutNoteText(const std::wstring& missing, bool& warn) const {
+    warn = false;
+    if (m_captureRow >= 0) {
+        return m_captureColumn == 0 ? L"Press the key (with Ctrl, Alt, Shift or Win if you like). Esc or a click on the field cancels."
+                                    : L"Press a key, or a button on a wheel, button box or gamepad. Esc or a click on the field cancels.";
+    }
+    if (m_frameNow < m_shortcutNoteUntil) {
+        warn = m_shortcutNoteWarn;
+        return m_shortcutNote;
+    }
+    if (!missing.empty()) {
+        warn = true;
+        return missing + L" isn't plugged in: its shortcuts work again once it is.";
+    }
+    return {};
+}
+
+// One watcher reads the inputs for our shortcuts and the plugins' alike.
 void Overlay::updateInputWanted() {
     bool keyboard = false, devices = false;
-    for (const auto& pair : m_settings.shortcuts) {
-        for (const auto& code : pair) {
+    const auto want = [&](const std::array<InputCode, 2>& codes) {
+        for (const auto& code : codes) {
             if (code.kind == InputCode::Kind::Key) keyboard = true;
             if (code.kind == InputCode::Kind::Joystick || code.kind == InputCode::Kind::Gamepad) devices = true;
+        }
+    };
+    for (const auto& codes : m_settings.shortcuts) want(codes);
+    if (m_widgetsOk) {
+        for (const auto& [key, codes] : m_settings.pluginShortcuts) {
+            if (m_widgets.pluginEnabled(key.substr(0, key.find('/')))) want(codes);
         }
     }
     if (m_captureRow >= 0) {
@@ -3038,15 +3114,33 @@ void Overlay::updateInputWanted() {
     m_inputs.setWanted(keyboard, devices);
 }
 
-void Overlay::startShortcutCapture(int row, int column, double now) {
-    if (row < 0 || row >= static_cast<int>(kShortcutCount) || column < 0 || column > 1) return;
+void Overlay::shortcutFieldClicked(const std::string& plugin, int row, int column, double now) {
+    if (plugin == m_capturePlugin && row == m_captureRow && column == m_captureColumn) {
+        stopShortcutCapture();
+    } else {
+        startShortcutCapture(plugin, row, column, now);
+    }
+}
+
+void Overlay::clearShortcut(const std::string& plugin, int row, int column) {
+    auto* binding = shortcutBinding(plugin, row);
+    if (!binding || column < 0 || column > 1) return;
+    LOG("shortcut: %ls cleared (%s)", shortcutName(plugin, row).c_str(), column == 0 ? "keyboard" : "alternative");
+    (*binding)[column] = {};
+    m_settings.save(m_settingsPath);
+    updateInputWanted();
+}
+
+void Overlay::startShortcutCapture(const std::string& plugin, int row, int column, double now) {
+    if (!shortcutBinding(plugin, row) || column < 0 || column > 1) return;
+    m_capturePlugin = plugin;
     m_captureRow = row;
     m_captureColumn = column;
     m_captureUntil = now + 10.0;
     m_shortcutNoteUntil = 0;
     updateInputWanted();
     m_inputs.drain();  // only what's pressed from now on
-    LOG("shortcut: waiting for %s for %ls", column == 0 ? "a key" : "a key or button", shortcutLabel(static_cast<Shortcut>(row)));
+    LOG("shortcut: waiting for %s for %ls", column == 0 ? "a key" : "a key or button", shortcutName(plugin, row).c_str());
 }
 
 void Overlay::stopShortcutCapture() {
@@ -3078,19 +3172,29 @@ void Overlay::updateShortcuts(const pvrPosef& head, double now) {
             }
             if (m_captureColumn == 0 && code.kind != InputCode::Kind::Key) continue;  // the first column is the keyboard's
             // One input does one thing: take it from wherever it was.
-            const size_t row = static_cast<size_t>(m_captureRow);
-            const int column = m_captureColumn;
+            auto* binding = shortcutBinding(m_capturePlugin, m_captureRow);
+            if (!binding) {
+                stopShortcutCapture();
+                continue;
+            }
             std::wstring movedFrom;
-            for (size_t i = 0; i < kShortcutCount; ++i) {
+            const auto take = [&](const std::string& plugin, int row) {
+                auto* other = shortcutBinding(plugin, row);
                 for (int c = 0; c < 2; ++c) {
-                    if ((i == row && c == column) || !m_settings.shortcuts[i][c].sameAs(code)) continue;
-                    m_settings.shortcuts[i][c] = {};
-                    if (i != row) movedFrom = shortcutLabel(static_cast<Shortcut>(i));
+                    if ((other == binding && c == m_captureColumn) || !(*other)[c].sameAs(code)) continue;
+                    (*other)[c] = {};
+                    if (other != binding) movedFrom = shortcutName(plugin, row);
+                }
+            };
+            for (int i = 0; i < static_cast<int>(kShortcutCount); ++i) take({}, i);
+            if (m_widgetsOk) {
+                for (const std::string& id : m_widgets.pluginIds()) {
+                    for (int i = 0; i < static_cast<int>(m_widgets.shortcutsOf(id).size()); ++i) take(id, i);
                 }
             }
-            m_settings.shortcuts[row][column] = code;
+            (*binding)[m_captureColumn] = code;
             m_settings.save(m_settingsPath);
-            LOG("shortcut: %ls = %ls", shortcutLabel(static_cast<Shortcut>(row)), describeInput(code).c_str());
+            LOG("shortcut: %ls = %ls", shortcutName(m_capturePlugin, m_captureRow).c_str(), describeInput(code).c_str());
             stopShortcutCapture();
             if (!movedFrom.empty()) {
                 m_shortcutNote = describeInput(code) + L" was on " + movedFrom + L"; it does this now.";
@@ -3099,12 +3203,36 @@ void Overlay::updateShortcuts(const pvrPosef& head, double now) {
             }
             continue;
         }
-        for (size_t i = 0; i < kShortcutCount; ++i) {
-            if (shortcutMatches(m_settings.shortcuts[i][0], code) || shortcutMatches(m_settings.shortcuts[i][1], code)) {
-                runShortcut(static_cast<Shortcut>(i), head);
-                break;
-            }
+        const auto pressedAny = [&](const std::array<InputCode, 2>& codes) {
+            return shortcutMatches(codes[0], code) || shortcutMatches(codes[1], code);
+        };
+        bool done = false;
+        for (size_t i = 0; i < kShortcutCount && !done; ++i) {
+            if (!pressedAny(m_settings.shortcuts[i])) continue;
+            runShortcut(static_cast<Shortcut>(i), head);
+            done = true;
         }
+        if (done || !m_widgetsOk) continue;
+        for (const auto& [key, codes] : m_settings.pluginShortcuts) {
+            const size_t slash = key.find('/');
+            const std::string plugin = key.substr(0, slash);
+            if (!pressedAny(codes) || !m_widgets.pluginEnabled(plugin)) continue;
+            const auto& defs = m_widgets.shortcutsOf(plugin);
+            for (size_t i = 0; i < defs.size(); ++i) {
+                if (key.compare(slash + 1, std::string::npos, defs[i].id) == 0) runPluginShortcut(plugin, i, head);
+            }
+            break;
+        }
+    }
+}
+
+void Overlay::runPluginShortcut(const std::string& plugin, size_t index, const pvrPosef& head) {
+    LOG("shortcut: %ls", shortcutName(plugin, static_cast<int>(index)).c_str());
+    if (!widgets::isBuiltinPlugin(plugin)) {
+        m_widgets.shortcutPressed(plugin, index);
+    } else if (m_widgets.shortcutsOf(plugin)[index].id == widgets::kGameRecenterShortcut) {
+        // Another game may use the button for something else.
+        if (m_gameExe == L"le mans ultimate.exe") gameRecentered(head);
     }
 }
 
@@ -3568,6 +3696,7 @@ int Overlay::run() {
             wf.gameExe = m_gameExe;
             wf.anchor = m_anchor;
             wf.anchorValid = m_anchorValid;
+            wf.gameAnchor = m_otherAppPid != 0 ? m_gamePoses[m_otherAppPid] : m_anchor;
             updateSystem(now);
             m_system.update();  // takes in the hardware thread's latest and marks a change for the widgets
             wf.system = &m_system.snapshot();
