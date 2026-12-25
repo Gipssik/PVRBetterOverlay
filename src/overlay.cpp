@@ -25,6 +25,8 @@
 namespace pd {
 
 namespace {
+// How long the screens keep following the head after a runtime recenter, until poses in the new space arrive.
+constexpr double kReanchorSeconds = 0.3;
 constexpr double kLongPressSeconds = 0.7;  // hold home = recenter (like Pimax); shows the screens outside games
 constexpr double kTopologyCheckSeconds = 2.0;
 constexpr double kVisibleAppCheckSeconds = 0.5;
@@ -339,6 +341,21 @@ void Overlay::recenter(const pvrPosef& head) {
         yawOf(h.orientation) * 180.0f / kPi);
 }
 
+// Recenters everything: the game, SteamVR and us. The runtime leaves the home button to the overlay app, so
+// nobody else does it. This is the request Pimax's own overlay sends; pvr_recenterTrackingOrigin would only
+// recenter our own session.
+void Overlay::recenterRuntime(const pvrPosef& head, double now) {
+    recenter(head);
+    if (pvr_getIntConfig(m_session, "disable_recenter", 0) == 1) {
+        LOG("runtime recenter is disabled (disable_recenter); only the overlay recentered");
+        return;
+    }
+    const pvrResult r = pvr_setIntConfig(m_session, "recenter", 1);
+    LOG("runtime recenter -> %d", r);
+    // It moves the tracking space under our anchor too: the frame loop anchors again in the new one.
+    if (r == pvr_success) m_reanchorUntil = now + kReanchorSeconds;
+}
+
 void Overlay::setVisible(bool visible, const char* reason) {
     if (m_visible == visible) return;
     m_visible = visible;
@@ -550,8 +567,8 @@ void Overlay::handleSystemButton(const pvrInputState& input, const pvrTrackingSt
         }
         if (down && !m_systemLongFired[h] && now - m_systemDownAt[h] >= kLongPressSeconds) {
             m_systemLongFired[h] = true;
-            recenter(tracking.HeadPose.ThePose);
-            // In a game, holding home is the runtime's recenter for the game: keep the overlay out of the way.
+            recenterRuntime(tracking.HeadPose.ThePose, now);
+            // In a game, holding home is for recentering the game: keep the overlay out of the way.
             if (m_otherAppPid == 0) setVisible(true, "home held");
         }
         if (!down && m_systemDown[h] && !m_systemLongFired[h]) {
@@ -3096,8 +3113,8 @@ void Overlay::runShortcut(Shortcut shortcut, const pvrPosef& head) {
     switch (shortcut) {
         case Shortcut::ToggleOverlay: setVisible(!m_visible, "shortcut"); break;
         case Shortcut::Recenter:
-            // Like holding Home: in a game the overlay stays hidden.
-            recenter(head);
+            // Like holding Home: the game and SteamVR too, and in a game the overlay stays hidden.
+            recenterRuntime(head, m_frameNow);
             if (m_otherAppPid == 0) setVisible(true, "shortcut recenter");
             break;
         case Shortcut::HandsFree:
@@ -3462,6 +3479,16 @@ int Overlay::run() {
         if ((!m_anchorValid || m_needsMountRecenter) && (tracking.HeadPose.StatusFlags & pvrStatus_OrientationTracked)) {
             recenter(tracking.HeadPose.ThePose);
             m_needsMountRecenter = false;
+        }
+        if (m_reanchorUntil > 0 && (tracking.HeadPose.StatusFlags & pvrStatus_OrientationTracked)) {
+            const Pose h = fromPvr(tracking.HeadPose.ThePose);
+            m_anchor.orientation = quatFromYaw(yawOf(h.orientation));
+            m_anchor.position = h.position;
+            m_screensAnchor = m_anchor;
+            if (now >= m_reanchorUntil) {
+                m_reanchorUntil = 0;
+                recenter(tracking.HeadPose.ThePose);  // the final spot, logged
+            }
         }
 
         for (auto& s : m_screens) s.capture->poll();

@@ -54,9 +54,9 @@ like the original, draws it over games and sends the home button to it.
   Downloads, switch them on and off in the headset. See [docs/plugins.md](docs/plugins.md).
 - **Shortcuts**: a keyboard key and an alternative (a key, or a button on a wheel, button box or Xbox-style
   controller) for showing / hiding the overlay, recentering, hands-free mode, hiding the widgets or the
-  pinned windows, passthrough, theater, screenshots and recording. They work over games too: bind your
-  wheel's button to both the game's "Center VR" and Recenter here, and the game, the widgets and the windows
-  line up together. Nothing is bound by default.
+  pinned windows, passthrough, theater, screenshots and recording. They work over games too. Recenter
+  does what holding Home does: the game, SteamVR, the widgets and the windows line up together, so the button
+  doesn't need to be bound to the game's own "Center VR" as well. Nothing is bound by default.
 - **Hands-free mode**: no controllers needed. Look at something and press both of the headset's volume
   buttons to click it; hold them 1 s to show or hide the overlay, 2 s to hold down (drag a slider, move a
   widget or a window, hold the mouse button on a screen). Progress rings in the middle of the view show
@@ -141,7 +141,7 @@ Prefer PowerShell? `install.ps1` / `uninstall.ps1` in an administrator PowerShel
 | Input | Action |
 |---|---|
 | Home (short press) | show / hide the screens (with no game running the environment stays; in a game everything hides) |
-| Home (hold) | recenter the screens in front of you (in a game it only recenters, the overlay stays hidden) |
+| Home (hold) | recenter everything: the game, SteamVR and the screens (in a game the overlay stays hidden) |
 | Point + trigger | move the Windows cursor, left click / drag |
 | B / Y | right click |
 | Stick | scroll (vertical and horizontal) |

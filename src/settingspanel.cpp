@@ -1155,7 +1155,7 @@ void SettingsPanel::drawTips(const State& s) {
           L"Moving the physical mouse takes the cursor; turning the controller or clicking takes it back.",
           L"While an administrator window is in front, Windows keeps the cursor and keys from the overlay. "
           L"Click another window with the mouse."}},
-        {L"Home button", {L"Press: show / hide the overlay. Hold: recenter the screens in front of you."}},
+        {L"Home button", {L"Press: show / hide the overlay. Hold: recenter the screens, the game and SteamVR."}},
         {L"Pimax settings",
          {L"Quality holds the Pimax EVO profile: switch, save, revert or make a new one right here.",
           L"The gear on a game in Games sets that game's own render quality, Quad Views and more."}},

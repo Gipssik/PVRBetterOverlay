@@ -74,7 +74,8 @@ private:
     void copyFreshFrames();
     void updateMipCopies();
     bool ensureContentLayer();
-    void recenter(const pvrPosef& head);
+    void recenter(const pvrPosef& head);                     // only the overlay
+    void recenterRuntime(const pvrPosef& head, double now);  // the overlay, the game and SteamVR
     void handleSystemButton(const pvrInputState& input, const pvrTrackingState& tracking, double now);
     void watchVisibleApp(double now);
     void applyLayoutAdjust(const LayoutAdjust& adjust, float dt, double now);
@@ -392,6 +393,7 @@ private:
 
     bool m_wasMounted = false;
     bool m_needsMountRecenter = false;
+    double m_reanchorUntil = 0;  // after a runtime recenter: anchor to the head until then (0 = off)
 
     // Screen off after a while without headset motion (Pimax's overlay did this; pi_server doesn't).
     IdleMonitor m_idle;
