@@ -40,6 +40,8 @@ constexpr float kMinPrimaryWidthM = 0.4f;
 constexpr int kToolbarId = 0;
 constexpr int kSheetId = 1;
 constexpr int kKeyboardId = 2;
+constexpr double kChoicesSeconds = 20;  // a swiped word can be replaced this long
+constexpr double kOfferSeconds = 8;     // "Add word" shows this long
 constexpr double kUpdateConfirmSeconds = 20;  // a freshly updated version that runs this long is kept
 constexpr float kMinDistanceM = 0.5f, kMaxDistanceM = 4.0f;
 constexpr float kMinQuality = 0.5f, kMaxQuality = 2.0f;  // render scale sliders (pixels per display pixel)
@@ -69,6 +71,7 @@ bool shouldLog(int& counter) { return ++counter <= 5 || counter % 900 == 0; }
 Overlay::Overlay() {
     m_settingsPath = appDataDir() + L"\\settings.ini";
     m_settings = Settings::load(m_settingsPath);
+    m_swipeTyper.setStore(appDataDir() + L"\\swipe_words.txt");
     m_settings.save(m_settingsPath);  // write defaults so the file is discoverable and editable
     m_pointer.configure(m_settings.pointerPitchDeg, m_settings.pointerSmoothing);
     m_pointer.setBeforeInputHandler([this](const HandRay& ray) { beforePointerInput(ray); });
@@ -378,6 +381,8 @@ void Overlay::setVisible(bool visible, const char* reason) {
         stopShortcutCapture();
         m_pointer.releaseAll();
         m_keys.releaseAll();  // nothing stays held in Windows while the overlay is away
+        for (auto& swipe : m_swipe) swipe.cancel();
+        forgetTyped();
         returnFocusToGame();
     }
     LOG("screens %s (%s)", visible ? "shown" : "hidden", reason);
@@ -774,7 +779,8 @@ PanelTarget Overlay::computePanelTarget(const std::vector<QuadPlacement>& placem
 PanelTarget Overlay::placePanel(const PanelTarget& ideal, float dt) {
     // Frozen while any UI press is held: dragging a size/distance slider moves the screens, and if the
     // toolbar (and the sheet stacked on it) followed them, the knob would slide out from under the laser.
-    if ((m_panelHand >= 0 || m_sheetHand >= 0 || m_keys.anyHeld()) && m_panelPlaced) return m_panelShown;
+    const bool typing = m_keys.anyHeld() || m_swipe[0].active() || m_swipe[1].active();
+    if ((m_panelHand >= 0 || m_sheetHand >= 0 || typing) && m_panelPlaced) return m_panelShown;
 
     // Otherwise glide to where it belongs; snap if it's far off (first frame, recenter across the room).
     if (!m_panelPlaced || length(ideal.pose.position - m_panelShown.pose.position) > 0.5f) {
@@ -874,6 +880,8 @@ void Overlay::setKeyboardOpen(bool open) {
     if (m_keyboardOpen == open) return;
     m_keyboardOpen = open;
     if (!open) m_keys.releaseAll();
+    for (auto& swipe : m_swipe) swipe.cancel();
+    forgetTyped();
     m_nextKeyboardLayoutCheck = 0;
     LOG("keyboard %s", open ? "open" : "closed");
 }
@@ -2238,7 +2246,149 @@ void Overlay::updateUi(const PanelTarget& sheet, const pvrInputState& input, con
     }
 }
 
+bool Overlay::canSwipeFrom(int key) const {
+    return m_settings.swipeTyping && !m_keys.capturing() && !m_keys.shortcutDown() && m_swipeTyper.isLetter(key) &&
+           !m_keys.isLatched(key);
+}
+
+void Overlay::pressLetter(int hand, int key, double now) {
+    if (!m_keys.isLatched(key)) beforeKey(key);  // else the press only lets go of it
+    m_keys.setHandKey(hand, key, now);
+    m_keyPressedAt[hand] = now;
+}
+
+void Overlay::forgetTyped() {
+    m_autoSpace.reset();
+    m_swiped = m_rejected = {};
+    m_offeredWord.clear();
+}
+
+void Overlay::beforeKey(int key) {
+    if (!m_settings.swipeTyping) return;
+    const KeyDef& k = keyboardKeys()[key];
+    if (k.kind != KeyKind::Normal) return;  // Shift and Caps Lock type nothing
+    const HWND front = GetForegroundWindow();
+    if (front != m_typedWindow) forgetTyped();
+    m_typedWindow = front;
+    if (m_keys.capturing() || m_keys.shortcutDown()) {
+        forgetTyped();
+        return;
+    }
+    if (k.vk == VK_BACK) {
+        if (m_swiped.typed.empty()) {
+            m_autoSpace.backspace();
+            return;
+        }
+        // Right after a swiped word: the whole word goes, its last letter with the key itself.
+        m_keys.replaceText(m_swiped.typed.size() - 1, {});
+        m_autoSpace.replaceWord(m_swiped.typed.size(), {});
+        m_rejected = std::move(m_swiped);
+        m_swiped = {};
+        return;
+    }
+    wchar_t buf[8] = {};
+    int n = 0;
+    if (!k.icon && (!k.label || k.vk == VK_SPACE)) {
+        BYTE state[256] = {};
+        if (m_keys.shiftDown()) state[VK_SHIFT] = 0x80;
+        if (m_capsOn) state[VK_CAPITAL] = 0x01;
+        const HKL hkl = reinterpret_cast<HKL>(m_keyboardLayout);
+        // Flag 4: leave the thread's dead-key state alone.
+        n = ToUnicodeEx(k.vk, MapVirtualKeyExW(k.vk, MAPVK_VK_TO_VSC, hkl), state, buf, 8, 4, hkl);
+    }
+    if (n != 1) {
+        forgetTyped();  // arrows, Enter, Tab: the caret is somewhere else now
+        return;
+    }
+    if (m_autoSpace.character(buf[0])) m_keys.typeText(L" ");
+    m_swiped = {};
+    if (buf[0] != L' ') return;
+    // A word typed key by key is done. Only a space says so: Enter would also offer passwords.
+    m_offeredWord.clear();
+    const std::wstring word = m_autoSpace.lastWord();
+    if (word.size() >= 2) {
+        learnFrom(word);
+        m_swipeTyper.check(word, front);
+    }
+    m_rejected = {};
+}
+
+void Overlay::learnFrom(const std::wstring& word) {
+    // Only a word the deleted swipe could have been: anything else is the user changing their mind.
+    if (m_rejected.typed.empty()) return;
+    const std::wstring lower = swipeLower(word);
+    for (const std::wstring& w : m_rejected.words) {
+        if (swipeLower(w) != lower) continue;
+        m_swipeTyper.correct(word, m_rejected.typed);
+        return;
+    }
+}
+
+void Overlay::takeSwipeResults(double now) {
+    if (!m_swiped.typed.empty() || !m_offeredWord.empty()) {
+        if (GetForegroundWindow() != m_typedWindow) {
+            forgetTyped();
+        } else if (now > m_choicesUntil) {
+            // Long enough for the caret to have moved without us noticing: don't delete anything anymore.
+            m_swiped = {};
+            m_offeredWord.clear();
+        }
+    }
+    SwipeTyper::Result result;
+    while (m_swipeTyper.poll(result)) {
+        // The word was for the window that was in front when it was drawn.
+        const HWND front = GetForegroundWindow();
+        if (!m_keyboardOpen || !m_visible || m_keys.capturing() || front != result.target) continue;
+        if (!result.unknown.empty()) {
+            if (front == m_typedWindow && m_swiped.typed.empty()) {
+                m_offeredWord = std::move(result.unknown);
+                m_choicesUntil = now + kOfferSeconds;
+            }
+            continue;
+        }
+        if (result.words.empty()) continue;
+        if (front != m_typedWindow) forgetTyped();
+        m_typedWindow = front;
+        const std::wstring word = result.words.front();
+        learnFrom(word);
+        m_rejected = {};
+        m_offeredWord.clear();
+        m_keys.typeText(m_autoSpace.word(word) ? L" " + word : word);
+        m_swiped = {word, std::move(result.words)};
+        m_choicesUntil = now + kChoicesSeconds;
+    }
+}
+
+std::vector<std::wstring> Overlay::swipeChoices() const {
+    // Not while Ctrl, Alt or Win is down: that's for the function keys under them.
+    if (!m_settings.swipeTyping || m_keys.capturing() || m_keys.shortcutDown()) return {};
+    if (!m_offeredWord.empty()) return {L"+ Add \u201C" + m_offeredWord + L"\u201D"};
+    if (m_swiped.words.size() < 2) return {};
+    const size_t count = std::min(m_swiped.words.size(), KeyboardPanel::kMaxChoices);
+    return {m_swiped.words.begin(), m_swiped.words.begin() + count};
+}
+
+void Overlay::pickSwipeChoice(size_t index, double now) {
+    if (!m_offeredWord.empty()) {
+        m_swipeTyper.addWord(m_offeredWord);
+        m_offeredWord.clear();
+        return;
+    }
+    if (index >= m_swiped.words.size() || GetForegroundWindow() != m_typedWindow) return;
+    const std::wstring word = m_swiped.words[index];
+    if (word == m_swiped.typed) {
+        m_swiped = {};  // it's right: the function keys come back
+        return;
+    }
+    m_keys.replaceText(m_swiped.typed.size(), word);
+    m_autoSpace.replaceWord(m_swiped.typed.size(), word);
+    m_swipeTyper.correct(word, m_swiped.typed);
+    m_swiped.typed = word;
+    m_choicesUntil = now + kChoicesSeconds;
+}
+
 void Overlay::updateKeyboardInput(const PanelTarget& keyboard, const pvrInputState& input, double now) {
+    takeSwipeResults(now);
     // Trigger on a key: down while the trigger is held. Stick click on a key: latch it / let it go.
     for (int h = 0; h < 2; ++h) {
         const HandRay& r = m_pointer.ray(h);
@@ -2247,9 +2397,39 @@ void Overlay::updateKeyboardInput(const PanelTarget& keyboard, const pvrInputSta
         m_stickDown[h] = stick;
 
         const bool onKeyboard = keyboard.enabled && r.onPanel && r.panelId == kKeyboardId;
-        const int key = onKeyboard ? m_keyboardPanel.hitTest(r.panelU, r.panelV) : -1;
+        const size_t choices = onKeyboard ? swipeChoices().size() : 0;
+        const int choice = onKeyboard ? KeyboardPanel::choiceAt(r.panelU, r.panelV, choices) : -1;
+        const int key = onKeyboard && choice < 0 ? m_keyboardPanel.hitTest(r.panelU, r.panelV) : -1;
         const KeyKind kind = key >= 0 ? keyboardKeys()[key].kind : KeyKind::Normal;
         const bool actionKey = kind == KeyKind::Hide || kind == KeyKind::Language;
+
+        // A click anywhere else may move the caret.
+        if (r.triggerPressed && !onKeyboard) forgetTyped();
+        if (SwipeGesture& swipe = m_swipe[h]; swipe.active()) {
+            const int first = swipe.key();
+            if (r.triggerReleased) {
+                if (swipe.finish(now) == SwipeGesture::Result::Swipe) {
+                    m_swipeTyper.submit({swipe.path(), GetForegroundWindow(), m_keys.shiftDown(), m_capsOn, m_autoSpace.lastWord(),
+                                         m_rejected.typed});
+                } else {
+                    pressLetter(h, first, now);
+                    m_keys.releaseHand(h, first, now);
+                }
+                pulse(h);
+            } else if (!r.pressed) {
+                swipe.cancel();  // the controller was lost
+            } else if (onKeyboard && swipe.move(KeyboardPanel::keyPoint(r.panelU, r.panelV), now)) {
+                swipe.cancel();
+                pressLetter(h, first, now);
+            }
+            continue;
+        }
+
+        if (r.triggerPressed && choice >= 0) {
+            pickSwipeChoice(static_cast<size_t>(choice), now);
+            pulse(h);
+            continue;
+        }
 
         if (r.triggerPressed && key >= 0) {
             pulse(h);
@@ -2262,14 +2442,23 @@ void Overlay::updateKeyboardInput(const PanelTarget& keyboard, const pvrInputSta
                 m_nextKeyboardLayoutCheck = now + 0.15;  // show the new language soon
                 continue;
             }
-            m_keys.setHandKey(h, key, now);
+            if (canSwipeFrom(key)) {
+                m_swipe[h].begin(key, KeyboardPanel::keyPoint(r.panelU, r.panelV), now);
+            } else {
+                pressLetter(h, key, now);
+            }
             if (const HWND front = GetForegroundWindow(); front && inputBlockedBy(front)) noticeBlockedInput(front, true);
         } else if (m_keys.handKey(h) >= 0 && (r.triggerReleased || !r.pressed)) {
             // Let go wherever the laser is by then, like lifting a finger; let go of a modifier over
             // another key and that key is typed with it (one-shot Shift).
+            const KeyDef& held = keyboardKeys()[m_keys.handKey(h)];
+            if (held.kind == KeyKind::Modifier && r.triggerReleased && key >= 0 && key != m_keys.handKey(h)) beforeKey(key);
+            // Backspace repeats while held: no telling how much is left.
+            if (held.vk == VK_BACK && now - m_keyPressedAt[h] > 0.5) forgetTyped();
             if (m_keys.releaseHand(h, r.triggerReleased ? key : -1, now)) pulse(h);
         }
         if (stickPressed && key >= 0 && !actionKey) {
+            if (kind == KeyKind::Normal) forgetTyped();
             m_keys.toggleLatch(key);
             pulse(h);
         }
@@ -2308,6 +2497,12 @@ void Overlay::activateSetting(const SettingsHit& hit, const pvrPosef& head, doub
             m_settings.save(m_settingsPath);
             LOG("hands-free mode %s (headset buttons capacity %d)", m_settings.handsFree ? "on" : "off",
                 pvr_getIntConfig(m_session, "hmd_buttons_capacity", -1));
+            break;
+        case SettingsControl::SwipeTyping:
+            m_settings.swipeTyping = !m_settings.swipeTyping;
+            m_settings.save(m_settingsPath);
+            m_nextKeyboardLayoutCheck = 0;  // loads the words
+            LOG("swipe typing %s", m_settings.swipeTyping ? "on" : "off");
             break;
         case SettingsControl::ScreensToView:
             m_settings.screensToView = !m_settings.screensToView;
@@ -2548,6 +2743,7 @@ SettingsPanel::State Overlay::settingsState() const {
     s.notesScroll = m_notesScroll;
     s.handsFree = m_settings.handsFree;
     s.screensToView = m_settings.screensToView;
+    s.swipeTyping = m_settings.swipeTyping;
     if (m_settingsTab == SettingsTab::Overlay) fillRepairState(s);
     if (m_settingsTab == SettingsTab::Recording) fillRecordingState(s);
     if (m_settingsTab == SettingsTab::Shortcuts) {
@@ -2776,11 +2972,26 @@ KeyboardPanel::State Overlay::keyboardState() const {
         if (m_keys.isDown(key)) s.keys[i] |= KeyboardPanel::kDown;
         if (m_keys.isLatched(key)) s.keys[i] |= KeyboardPanel::kLatched;
     }
+    s.choices = swipeChoices();
+    if (m_offeredWord.empty()) {
+        for (size_t i = 0; i < s.choices.size(); ++i) {
+            if (s.choices[i] == m_swiped.typed) s.chosen = static_cast<int>(i);
+        }
+    }
     for (int h = 0; h < 2; ++h) {
         const HandRay& r = m_pointer.ray(h);
         if (!r.onPanel || r.panelId != kKeyboardId) continue;
+        if (const int choice = KeyboardPanel::choiceAt(r.panelU, r.panelV, s.choices.size()); choice >= 0) {
+            s.hoverChoice = choice;
+            continue;
+        }
         const int key = m_keyboardPanel.hitTest(r.panelU, r.panelV);
         if (key >= 0) s.keys[key] |= KeyboardPanel::kHover;
+    }
+    for (int h = 0; h < 2; ++h) {
+        if (!m_swipe[h].active()) continue;
+        s.keys[m_swipe[h].key()] |= KeyboardPanel::kDown;
+        if (m_swipe[h].swiping()) s.trails[h] = m_swipe[h].path();
     }
     s.layout = m_keyboardLayout;
     s.shift = m_keys.shiftDown();
@@ -3679,6 +3890,7 @@ int Overlay::run() {
             const DWORD thread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
             m_keyboardLayout = reinterpret_cast<uintptr_t>(GetKeyboardLayout(thread));
             m_capsOn = (GetKeyState(VK_CAPITAL) & 1) != 0;
+            if (m_settings.swipeTyping) m_swipeTyper.setLayout(m_keyboardLayout);
         }
 
         // Widgets: fades, data, redraws. Their layers go in below, between the screens and the panels.

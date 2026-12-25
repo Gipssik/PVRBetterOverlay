@@ -87,6 +87,7 @@ enum class SettingsControl {
     // Overlay
     HandsFree,
     ScreensToView,
+    SwipeTyping,
     AutoRepair,
     // Recording: choices take an index
     RecResolution,
@@ -215,6 +216,7 @@ public:
         bool handsFreeSupported = true;
         std::wstring handsFreeNote;           // why it can't be used, if it can't
         bool screensToView = false;
+        bool swipeTyping = false;
         bool autoRepair = true;
         bool autoRepairEnabled = true;        // the switch can be used
         std::wstring autoRepairNote;          // why not, or what it needs

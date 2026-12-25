@@ -1,0 +1,5 @@
+// The swipe typing word lists (data\swipe\README.md). Inside the exe because the updater replaces only the exe.
+SWIPE_EN RCDATA "../data/swipe/en.txt"
+SWIPE_UK RCDATA "../data/swipe/uk.txt"
+SWIPE_EN_PAIRS RCDATA "../data/swipe/en.pairs.txt"
+SWIPE_UK_PAIRS RCDATA "../data/swipe/uk.pairs.txt"

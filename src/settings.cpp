@@ -125,6 +125,7 @@ Settings Settings::load(const std::wstring& path) {
         s.pluginShortcuts[id][alt ? 1 : 0] = code;
     }
     s.handsFree = readBool(path, L"hands_free", s.handsFree);
+    s.swipeTyping = readBool(path, L"swipe_typing", s.swipeTyping);
     s.screensToView = readBool(path, L"screens_to_view", s.screensToView);
     s.autoRepair = readBool(path, L"auto_repair", s.autoRepair);
     return s;
@@ -167,6 +168,7 @@ void Settings::save(const std::wstring& path) const {
     WritePrivateProfileStringW(kPluginShortcuts, nullptr, nullptr, path.c_str());
     if (section.size() > 1) WritePrivateProfileSectionW(kPluginShortcuts, section.c_str(), path.c_str());
     writeBool(path, L"hands_free", handsFree);
+    writeBool(path, L"swipe_typing", swipeTyping);
     writeBool(path, L"screens_to_view", screensToView);
     writeBool(path, L"auto_repair", autoRepair);
 }

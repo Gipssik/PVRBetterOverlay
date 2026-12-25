@@ -34,6 +34,8 @@
 #include "recorder.h"
 #include "settings.h"
 #include "settingspanel.h"
+#include "swipegesture.h"
+#include "swipetyper.h"
 #include "system/batteryreader.h"
 #include "system/systemsource.h"
 #include "updater.h"
@@ -159,6 +161,18 @@ private:
     void openSheet(Sheet sheet);
     void setKeyboardOpen(bool open);
     void updateUi(const PanelTarget& sheet, const pvrInputState& input, const pvrPosef& head, float dt, double now);
+    // Swipe typing (Settings > Overlay). A letter key's press waits in m_swipe until it's a click, a hold or a swipe.
+    bool canSwipeFrom(int key) const;
+    void pressLetter(int hand, int key, double now);
+    void takeSwipeResults(double now);
+    // Before a key goes to Windows: adds the space a swiped word needs after it, deletes the whole word with Backspace.
+    void beforeKey(int key);
+    // The caret may be anywhere now: no spaces, no replacing.
+    void forgetTyped();
+    // `word` was typed after deleting a swiped one: remembers it if the swipe could have meant it.
+    void learnFrom(const std::wstring& word);
+    std::vector<std::wstring> swipeChoices() const;
+    void pickSwipeChoice(size_t index, double now);
     void updateKeyboardInput(const PanelTarget& keyboard, const pvrInputState& input, double now);
     void activateSetting(const SettingsHit& hit, const pvrPosef& head, double now);
     Panel::State panelState() const;
@@ -370,6 +384,19 @@ private:
     bool m_keyboardOpen = false;
     float m_keyboardAnim = 0;  // 0 closed .. 1 open
     KeyInjector m_keys;
+    SwipeTyper m_swipeTyper;
+    SwipeGesture m_swipe[2];
+    AutoSpace m_autoSpace;
+    struct Swiped {
+        std::wstring typed;               // empty = none
+        std::vector<std::wstring> words;  // everything the swipe could be, best first
+    };
+    Swiped m_swiped;             // the word just typed: can be replaced, and Backspace deletes it whole
+    Swiped m_rejected;           // a word just deleted that way
+    std::wstring m_offeredWord;  // typed key by key and not in the word list: "Add"
+    double m_choicesUntil = 0;
+    HWND m_typedWindow = nullptr;  // where all that went
+    double m_keyPressedAt[2] = {};
     bool m_stickDown[2] = {};
     uintptr_t m_keyboardLayout = 0;  // foreground window's input language (HKL), for the labels
     bool m_capsOn = false;
