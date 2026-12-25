@@ -1025,6 +1025,14 @@ private:
 
 }  // namespace
 
+const std::vector<ShortcutDef>& racingShortcuts() {
+    static const std::vector<ShortcutDef> kShortcuts = {
+        {kGameRecenterShortcut, L"The game's recenter button",
+         L"Set it to the button that LMU has for “VR : Re-Center head position”. The game recenters by itself and doesn't "
+         L"tell anyone; seeing the button, the overlay moves the widgets that stay in the game along with the cockpit."}};
+    return kShortcuts;
+}
+
 std::vector<std::unique_ptr<Widget>> makeRacingWidgets() {
     std::vector<std::unique_ptr<Widget>> out;
     out.push_back(std::make_unique<DeltaWidget>());

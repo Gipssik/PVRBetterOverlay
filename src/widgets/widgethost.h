@@ -11,7 +11,8 @@
 // one of its corners instead resizes it (the corner follows the hand), and a resized widget shows a "Reset
 // size" button at its top. In-place widgets stay where they are put relative to the recentered pose (head yaw
 // and position when Home was last held, or when the headset was put on), so holding Home in a game brings
-// them back in front with it; head widgets follow the head like the FPS counter.
+// them back in front with it. In-the-game widgets stay in the game's cockpit (gamepose.h) instead; head widgets
+// follow the head like the FPS counter.
 
 #include <d3d11.h>
 
@@ -69,6 +70,7 @@ public:
         std::wstring gameExe;         // lower-case exe name of the game in front, if any
         Pose anchor;                  // the recentered pose (head yaw and position when Home was last held)
         bool anchorValid = false;
+        Pose gameAnchor;              // the cockpit of the game in front (`anchor` while there's none)
         const sys::Snapshot* system = nullptr;  // what the System widgets show
     };
     void update(const Frame& frame);
@@ -98,6 +100,8 @@ public:
     const Placement& placement(size_t i) const;
     void setEnabled(size_t i, bool on);
     void setAnchor(size_t i, Anchor anchor);
+    // In place or in the game, for all of a plugin's widgets but the ones that follow the head.
+    void setAllAnchors(const std::string& pluginId, Anchor anchor);
     void setOpacity(size_t i, int index);
     void setLocked(size_t i, bool locked);
     void setOption(size_t i, size_t option, int choice);
@@ -121,6 +125,13 @@ public:
     const std::vector<OptionDef>& settingsOf(const std::string& pluginId) const;
     int setting(const std::string& pluginId, size_t index) const;
     void setSetting(const std::string& pluginId, size_t index, int choice);
+
+    // What the user can bind keys and buttons to on the plugin's page. The overlay reads them and keeps the bindings.
+    const std::vector<ShortcutDef>& shortcutsOf(const std::string& pluginId) const;
+    std::vector<std::string> pluginIds() const;  // built-in first, then the installed ones
+    std::wstring pluginTitle(const std::string& pluginId) const;
+    // An external plugin's shortcut was pressed: pass it on.
+    void shortcutPressed(const std::string& pluginId, size_t index) { m_plugins.shortcutPressed(pluginId, index); }
 
     // Thumbnails: a widget as its plugin's preset shows it, or a sample of the plugin's widgets in a theme.
     Thumbnail widgetThumbnail(size_t i) const;
@@ -186,7 +197,6 @@ private:
     enum Part { kBody = 0, kCorner0 = 1, kReset = 5 };
 
     void rebuildEntries();
-    std::vector<std::string> pluginIds() const;  // built-in first, then the installed ones
     Presets& presetsOf(const std::string& pluginId);
     const Presets* findPresets(const std::string& pluginId) const;
     Placement& placementRef(const Entry& e);
@@ -195,6 +205,7 @@ private:
     // The widget a theme is shown with: the first one switched on, else the first.
     int sampleEntry(const std::string& pluginId) const;
     void placeDefault(Entry& e, Placement& p);
+    const Pose& anchorPose(Anchor anchor) const;  // what placements with this anchor are relative to
     void draw(Entry& e, const Placement& p, const DrawContext& ctx, float opacity, bool arranging, int overlay);
     void fitSize(Entry& e, const Placement& p) const;   // meters from the placement and the canvas size
     float cornerSize(const Entry& e) const;               // meters
@@ -219,7 +230,7 @@ private:
     ID3D11DeviceContext* m_context = nullptr;
     std::wstring m_dir, m_presetDir, m_pluginDir, m_settingsDir;
 
-    std::vector<std::unique_ptr<Widget>> m_builtins;        // Sim racing
+    std::vector<std::unique_ptr<Widget>> m_builtins;        // Le Mans Ultimate
     std::vector<std::unique_ptr<Widget>> m_systemBuiltins;  // System
     std::vector<std::unique_ptr<Entry>> m_entries;
     PluginHost m_plugins;
@@ -231,7 +242,8 @@ private:
     WidgetState m_state;
     double m_now = 0;
     Pose m_head;
-    Pose m_anchor;  // in-place widgets are placed relative to it
+    Pose m_anchor;      // in-place widgets are placed relative to it
+    Pose m_gameAnchor;  // and in-the-game ones to this
     std::wstring m_lastGame;
     bool m_arranging = false;
     std::string m_arrangePlugin;

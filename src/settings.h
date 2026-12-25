@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <string>
 
 #include "audio.h"
@@ -10,7 +11,18 @@
 namespace pd {
 
 // What a shortcut (Settings > Shortcuts) does. The order is the order of the rows.
-enum class Shortcut { ToggleOverlay, Recenter, HandsFree, Widgets, PinnedWindows, Passthrough, Theater, Screenshot, Record, Count };
+enum class Shortcut {
+    ToggleOverlay,
+    Recenter,
+    HandsFree,
+    Widgets,
+    PinnedWindows,
+    Passthrough,
+    Theater,
+    Screenshot,
+    Record,
+    Count
+};
 constexpr size_t kShortcutCount = static_cast<size_t>(Shortcut::Count);
 const wchar_t* shortcutLabel(Shortcut s);
 
@@ -29,6 +41,8 @@ struct Settings {
     std::wstring updateSkipped;    // release version the user chose to skip ("Skip this version")
     // Shortcuts: a keyboard key and an alternative (key, wheel or gamepad button) for each; none by default.
     std::array<std::array<InputCode, 2>, kShortcutCount> shortcuts{};
+    // Plugins' shortcuts (set on the plugin's page), by "<plugin id>/<shortcut id>": the same two columns.
+    std::map<std::string, std::array<InputCode, 2>> pluginShortcuts;
     bool handsFree = false;        // gaze points, the headset's volume buttons click (Settings > Overlay)
     bool screensToView = false;    // each time the overlay shows, the screens come to where you look
     // Recording and screenshot settings are Pimax Play's own (capturesettings.h), not kept here.

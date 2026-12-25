@@ -227,7 +227,7 @@ batteries under it (as Pimax Play reports them, while it runs).
   the game, so the game gets it back when you hide the overlay with Home. Windows that close keep their spot
   and come back when their app opens them again (same exe and window class; the title too, unless it's the
   app's only window; a panel always needs its title, so OBS's chat never takes OBS's main window).
-- **Plugins** lists the plugins (Sim racing, System, imported ones) with a switch each, and **Import**.
+- **Plugins** lists the plugins (Le Mans Ultimate, System, imported ones) with a switch each, and **Import**.
   A plugin's page shows its widgets in place of the screens so you can arrange them: point at one and hold
   the trigger to move it; while holding, the stick changes its size (up / down) and distance (left /
   right). Drag a corner to resize it; **Reset size** on a resized widget puts the default size back.
@@ -244,6 +244,7 @@ batteries under it (as Pimax Play reports them, while it runs).
     box or gamepad button). Point at a field and press what it should be; the X clears it. Esc cancels. An
     input does one thing: binding it again takes it from the action it was on. A wheel that isn't plugged in
     keeps its shortcuts (shown dimmed) until it's back. The game in front still gets the key or button.
+    Plugins have their own shortcuts, on the Shortcuts tab of a plugin's page.
   - *Headset*: the headset's speaker **volume** and mute, like in Pimax's overlay (the headset's own audio
     device, whichever device is the Windows default); brightness and **local dimming** (on headsets that
     have it, with the trial status).

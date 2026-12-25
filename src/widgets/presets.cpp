@@ -145,7 +145,9 @@ std::string presetToJson(const Preset& p) {
     for (const auto& [key, w] : p.widgets) {
         JsonObject j;
         j.SetNamedValue(L"enabled", JsonValue::CreateBooleanValue(w.enabled));
-        j.SetNamedValue(L"anchor", JsonValue::CreateStringValue(w.anchor == Anchor::Head ? L"head" : L"world"));
+        j.SetNamedValue(L"anchor", JsonValue::CreateStringValue(w.anchor == Anchor::Head   ? L"head"
+                                                                      : w.anchor == Anchor::Game ? L"game"
+                                                                                                 : L"world"));
         if (w.placed) {
             j.SetNamedValue(L"position", numbers({w.pose.position.x, w.pose.position.y, w.pose.position.z}));
             j.SetNamedValue(L"orientation",
@@ -189,14 +191,15 @@ bool presetFromJson(const std::string& json, Preset& p) {
             const JsonObject j = kv.Value().GetObject();
             Placement w;
             w.enabled = boolean(j, L"enabled", false);
-            w.anchor = str(j, L"anchor") == L"head" ? Anchor::Head : Anchor::World;
+            const std::wstring anchor = str(j, L"anchor");
+            w.anchor = anchor == L"head" ? Anchor::Head : anchor == L"game" ? Anchor::Game : Anchor::World;
             float pos[3], rot[4];
             if (readNumbers(j, L"position", pos, 3) && readNumbers(j, L"orientation", rot, 4)) {
                 const float len = std::sqrt(rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3]);
                 if (len > 1e-3f) {
                     w.pose.position = {pos[0], pos[1], pos[2]};
                     w.pose.orientation = {rot[0] / len, rot[1] / len, rot[2] / len, rot[3] / len};
-                    w.placed = recentered || w.anchor == Anchor::Head;
+                    w.placed = recentered || w.anchor != Anchor::World;
                 }
             }
             if (j.HasKey(L"width") && j.GetNamedValue(L"width").ValueType() == JsonValueType::Number) {

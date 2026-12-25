@@ -9,6 +9,8 @@ namespace pd {
 
 namespace {
 constexpr const wchar_t* kSection = L"PVRBetterOverlay";
+// "<plugin id>/<shortcut id>/key" and ".../alt" = an input, like the shortcut_* keys.
+constexpr const wchar_t* kPluginShortcuts = L"PluginShortcuts";
 
 float readFloat(const std::wstring& path, const wchar_t* key, float fallback, float lo, float hi) {
     wchar_t buf[64] = {};
@@ -47,7 +49,7 @@ void writeString(const std::wstring& path, const wchar_t* key, const std::wstrin
 }
 
 // settings.ini keys of the shortcuts, in Shortcut order; the alternative adds "_alt".
-const wchar_t* kShortcutKeys[kShortcutCount] = {L"shortcut_toggle_overlay", L"shortcut_recenter",    L"shortcut_hands_free",
+const wchar_t* kShortcutKeys[kShortcutCount] = {L"shortcut_toggle_overlay", L"shortcut_recenter", L"shortcut_hands_free",
                                                 L"shortcut_widgets",        L"shortcut_pinned_windows", L"shortcut_passthrough",
                                                 L"shortcut_theater",        L"shortcut_screenshot",  L"shortcut_record"};
 
@@ -108,6 +110,20 @@ Settings Settings::load(const std::wstring& path) {
         if (s.shortcuts[i][0].kind != InputCode::Kind::Key) s.shortcuts[i][0] = {};  // the first column is the keyboard's
         s.shortcuts[i][1] = parseInput(readString(path, (std::wstring(kShortcutKeys[i]) + L"_alt").c_str()));
     }
+    std::wstring section(32 * 1024, L'\0');
+    section.resize(GetPrivateProfileSectionW(kPluginShortcuts, section.data(), static_cast<DWORD>(section.size()), path.c_str()));
+    for (size_t at = 0; at < section.size() && section[at];) {
+        const std::wstring line = section.c_str() + at;
+        at += line.size() + 1;
+        const size_t equals = line.find(L'='), slash = line.rfind(L'/', equals);
+        if (equals == std::wstring::npos || slash == std::wstring::npos) continue;
+        const InputCode code = parseInput(line.substr(equals + 1));
+        const bool alt = line.compare(slash, equals - slash, L"/alt") == 0;
+        if (code.empty() || (!alt && code.kind != InputCode::Kind::Key)) continue;
+        std::string id;
+        for (const wchar_t c : line.substr(0, slash)) id.push_back(static_cast<char>(c));  // ids are ASCII
+        s.pluginShortcuts[id][alt ? 1 : 0] = code;
+    }
     s.handsFree = readBool(path, L"hands_free", s.handsFree);
     s.screensToView = readBool(path, L"screens_to_view", s.screensToView);
     s.autoRepair = readBool(path, L"auto_repair", s.autoRepair);
@@ -139,6 +155,17 @@ void Settings::save(const std::wstring& path) const {
         writeString(path, kShortcutKeys[i], serializeInput(shortcuts[i][0]));
         writeString(path, (std::wstring(kShortcutKeys[i]) + L"_alt").c_str(), serializeInput(shortcuts[i][1]));
     }
+    std::wstring section;
+    for (const auto& [id, codes] : pluginShortcuts) {
+        for (int c = 0; c < 2; ++c) {
+            if (codes[c].empty()) continue;
+            section += std::wstring(id.begin(), id.end()) + (c == 0 ? L"/key=" : L"/alt=") + serializeInput(codes[c]);
+            section.push_back(L'\0');
+        }
+    }
+    section.push_back(L'\0');
+    WritePrivateProfileStringW(kPluginShortcuts, nullptr, nullptr, path.c_str());
+    if (section.size() > 1) WritePrivateProfileSectionW(kPluginShortcuts, section.c_str(), path.c_str());
     writeBool(path, L"hands_free", handsFree);
     writeBool(path, L"screens_to_view", screensToView);
     writeBool(path, L"auto_repair", autoRepair);

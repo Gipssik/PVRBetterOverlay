@@ -654,9 +654,9 @@ int runPanelPreview(const std::wstring& outDir) {
         return t;
     };
     WidgetsPanel::State ws;
-    ws.plugins = {{L"Sim racing", L"Delta, lap times, relative, standings, fuel and energy, tyres, inputs, gear and revs, a "
-                                  L"proximity radar and damage, from Le Mans Ultimate's telemetry.",
-                   L"Built in · Le Mans Ultimate · 4 of 10 widgets on", L"", true, false, false},
+    ws.plugins = {{L"Le Mans Ultimate", L"Delta, lap times, relative, standings, fuel and energy, tyres, inputs, gear and revs, a "
+                                  L"proximity radar and damage, from the game's telemetry.",
+                   L"Built in · 4 of 10 widgets on", L"", true, false, false},
                   {L"System", L"Frame rate and frame time, stability, the headset's settings, GPU, CPU, memory, a clock and "
                               L"the session time.",
                    L"Built in · 3 of 10 widgets on", L"", true, false, false},
@@ -690,6 +690,7 @@ int runPanelPreview(const std::wstring& outDir) {
     ws.scroll = 0;
 
     ws.tab = WidgetsTab::Look;
+    ws.allAnchor = 1;
     ws.hover = {WidgetsControl::Style, 2};
     for (int k = 0; k < widgets::kStyleCount; ++k) {
         const auto style = static_cast<widgets::Style>(k);
@@ -730,6 +731,17 @@ int runPanelPreview(const std::wstring& outDir) {
     ws.locked = true;
     saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
                    outDir + L"\\widgets_page.bmp");
+
+    // Le Mans Ultimate's shortcut.
+    ws.view = WidgetsView::Plugin;
+    ws.pluginName = L"Le Mans Ultimate";
+    ws.tabs = {WidgetsTab::Widgets, WidgetsTab::Look, WidgetsTab::Presets, WidgetsTab::Shortcuts, WidgetsTab::About};
+    ws.tab = WidgetsTab::Shortcuts;
+    ws.hover = {WidgetsControl::ShortcutClear, 1};
+    for (const auto& d : widgets::racingShortcuts()) ws.shortcuts.push_back({d.name, {L"", L"MOZA R5 Base: Button 19"}, {}, d.description});
+    ws.shortcutNote = L"Shortcuts work over games too. The game still gets the key or button.";
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_shortcuts.bmp");
 
     // An installed plugin: its own settings, About with Remove.
     ws.view = WidgetsView::Plugin;

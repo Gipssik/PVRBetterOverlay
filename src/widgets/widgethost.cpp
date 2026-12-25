@@ -103,7 +103,7 @@ void WidgetHost::rebuildEntries() {
         e->builtin = builtin;
         m_entries.push_back(std::move(e));
     };
-    for (const auto& w : m_builtins) add(kBuiltinPluginId, L"Sim racing", w->info(), w.get());
+    for (const auto& w : m_builtins) add(kBuiltinPluginId, L"Le Mans Ultimate", w->info(), w.get());
     for (const auto& w : m_systemBuiltins) add(kSystemPluginId, L"System", w->info(), w.get());
     for (const auto& m : m_plugins.plugins()) {
         for (const auto& w : m.widgets) add(m.id, m.name, w, nullptr);
@@ -177,12 +177,19 @@ void WidgetHost::placeDefault(Entry& e, Placement& p) {
     changed(e.pluginId);
 }
 
+const Pose& WidgetHost::anchorPose(Anchor anchor) const {
+    return anchor == Anchor::Head ? m_head : anchor == Anchor::Game ? m_gameAnchor : m_anchor;
+}
+
 // ---- Per frame -------------------------------------------------------------------------------------------
 
 void WidgetHost::update(const Frame& f) {
     m_now = f.now;
     m_head = f.head;
-    if (f.anchorValid) m_anchor = f.anchor;
+    if (f.anchorValid) {
+        m_anchor = f.anchor;
+        m_gameAnchor = f.gameAnchor;
+    }
     m_arranging = f.arranging;
     m_arrangePlugin = f.arranging ? f.arrangePlugin : std::string();
     m_plugins.tick(f.now);
@@ -269,7 +276,7 @@ void WidgetHost::update(const Frame& f) {
         // Where it is.
         fitSize(e, p);
         e.headLocked = p.anchor == Anchor::Head;
-        e.world = compose(e.headLocked ? f.head : m_anchor, p.pose);
+        e.world = compose(anchorPose(p.anchor), p.pose);
 
         // Gaze dimming: full while looked at, fading to kGazeDimmed further out.
         float gazeTarget = 1;
@@ -556,7 +563,7 @@ void WidgetHost::handleArranging(const HandRay rays[2], const pvrInputState& inp
         Pose world;
         world.position = r.origin + r.dir * g.distance + g.offset;
         world.orientation = facing(world.position, head.position);
-        p.pose = compose(inverse(p.anchor == Anchor::Head ? head : m_anchor), world);
+        p.pose = compose(inverse(p.anchor == Anchor::Head ? head : anchorPose(p.anchor)), world);
         p.placed = true;
         e.world = world;
         fitSize(e, p);
@@ -632,13 +639,20 @@ void WidgetHost::setAnchor(size_t i, Anchor anchor) {
     Placement& p = placementRef(e);
     if (p.anchor == anchor) return;
     // Keep it where it is now, just expressed relative to the new anchor (the head from the last frame).
-    if (p.placed && e.fade > 0) {
-        p.pose = compose(inverse(anchor == Anchor::Head ? m_head : m_anchor), e.world);
+    // In place <-> in the game works for a hidden widget too: neither depends on where the head is now.
+    if (p.placed && (e.fade > 0 || (p.anchor != Anchor::Head && anchor != Anchor::Head))) {
+        p.pose = compose(inverse(anchorPose(anchor)), compose(anchorPose(p.anchor), p.pose));
     } else {
         p.placed = false;
     }
     p.anchor = anchor;
     changed(e.pluginId);
+}
+
+void WidgetHost::setAllAnchors(const std::string& pluginId, Anchor anchor) {
+    for (const size_t i : entriesOf(pluginId)) {
+        if (placement(i).anchor != Anchor::Head) setAnchor(i, anchor);
+    }
 }
 
 void WidgetHost::setOpacity(size_t i, int index) {
@@ -896,6 +910,20 @@ const std::vector<OptionDef>& WidgetHost::settingsOf(const std::string& pluginId
     return m ? m->settings : kNone;
 }
 
+const std::vector<ShortcutDef>& WidgetHost::shortcutsOf(const std::string& pluginId) const {
+    static const std::vector<ShortcutDef> kNone;
+    if (pluginId == kBuiltinPluginId) return racingShortcuts();
+    const PluginManifest* m = m_plugins.find(pluginId);
+    return m ? m->shortcuts : kNone;
+}
+
+std::wstring WidgetHost::pluginTitle(const std::string& pluginId) const {
+    for (const auto& row : pluginRows()) {
+        if (row.id == pluginId) return row.name;
+    }
+    return fromUtf8(pluginId);
+}
+
 int WidgetHost::setting(const std::string& pluginId, size_t index) const {
     const auto& defs = settingsOf(pluginId);
     if (index >= defs.size()) return 0;
@@ -1038,10 +1066,10 @@ std::vector<PluginRow> WidgetHost::pluginRows() const {
     };
     PluginRow ours;
     ours.id = kBuiltinPluginId;
-    ours.name = L"Sim racing";
-    ours.author = L"Built in · Le Mans Ultimate";
+    ours.name = L"Le Mans Ultimate";
+    ours.author = L"Built in";
     ours.description = L"Delta, lap times, relative, standings, fuel and energy, tyres, inputs, gear and revs, a proximity "
-                       L"radar and damage, from Le Mans Ultimate's telemetry. They show while you're on track.";
+                       L"radar and damage, from the game's telemetry. They show while you're on track.";
     ours.builtin = true;
     ours.enabled = pluginEnabled(ours.id);
     ours.running = ours.enabled;

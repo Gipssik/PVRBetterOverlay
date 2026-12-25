@@ -3,7 +3,7 @@
 Widgets are small panels that float in VR over your games: a delta bar, the relative, fuel, a radar...
 They come from **plugins**:
 
-- **Sim racing** is built in: ten widgets for Le Mans Ultimate (see below), drawn by the overlay itself.
+- **Le Mans Ultimate** is built in: ten racing widgets for that game (see below), drawn by the overlay itself.
 - **System** is built in too: frame rate, the headset, the PC's hardware, a clock (see below).
 - **External plugins** are programs you install. The overlay starts them, and they draw their widgets
   into shared memory. Any language works: anything that can open a named file mapping and write pixels.
@@ -26,15 +26,20 @@ the plugin's page. The screens step aside and that plugin's widgets appear, so y
 A plugin's page has these tabs:
 
 - **Widgets**: a preview of each widget, with a switch. Tap a preview to set the widget up:
-  - *Stays*: **in place** (the default) or **with your head**. An in-place widget stays where you put it
+  - *Stays*: **in place** (the default), **in the game** or **with your head**. An in-place widget stays where you put it
     (in a cockpit, by your desk...) relative to the center: where you looked when you last held **Home** (or
     put the headset on). Hold Home to recenter, and the widgets come back in front with it. A head widget follows your view
     (an FPS counter in a corner, for example).
+    An in-the-game widget stays at its spot in the cockpit, however you recenter and wherever your head was at
+    that moment: see [Widgets that stay in the cockpit](#widgets-that-stay-in-the-cockpit).
   - *Opacity*: 100 / 85 / 70 / 50%.
   - *Locked*: it can't be grabbed while you arrange the others.
   - The widget's own options (rows in the relative, units in the tyres, ...).
   - *Reset position* puts it back at its default spot in front of the center (its size stays).
-- **Look** (plugins whose widgets the overlay draws: Sim racing and System):
+- **Shortcuts** (plugins that have some): a key, wheel or gamepad button for what the plugin can do, set like in
+  Settings > Shortcuts. They work while the plugin is on. An input does one thing: binding it here takes it from
+  wherever it was.
+- **Look** (plugins whose widgets the overlay draws: Le Mans Ultimate and System):
   - *Theme*: how much the widgets show and how big they are.
     - **Standard**: the usual numbers and details.
     - **Detailed**: everything there is (the frame time graph's average and worst, power against its limit,
@@ -62,7 +67,31 @@ A plugin's page has these tabs:
 > Plugins are programs that run on your PC with your rights while they're switched on. Install only
 > plugins you trust.
 
-### The Sim racing widgets
+### Widgets that stay in the cockpit
+
+An **in place** widget is placed from where your head was when you recentered. The game's cockpit isn't: your
+head is never in quite the same spot, so in-place widgets land a little differently each time. Set *Stays* to
+**in the game** (a widget's page, or *All widgets stay* on the Look tab for the whole plugin) and they are
+placed from the game's own seat position instead:
+
+1. Sit in the car, recenter, open the overlay and put the widgets where you want them (the first time they may
+   be off by a few cm, as they were placed from your head until now).
+2. Recenter by holding **Home** or with the *Recenter* shortcut. Both move the game and the overlay together,
+   so the widgets keep their spot in the cockpit exactly. They don't change the height.
+3. If you use LMU's own recenter button too (*VR : Re-Center head position* in the game), set the same button in
+   Plugins > Le Mans Ultimate > **Shortcuts**, *The game's recenter button*. The game doesn't tell other programs
+   that it recentered, so the overlay does the same math when it sees the button (only while LMU is in front and
+   the plugin is on). Hold your head still while pressing. Don't leave that button on the overlay's own
+   *Recenter* shortcut: the game and the overlay would both recenter.
+
+With OpenComposite (OpenVR games running on OpenXR) the game's own recentering misses your head by a few cm if
+you were turned away from the previous center; the overlay follows that too, and a second press fixes it.
+
+This needs a game that runs on Pimax's runtime (OpenXR or OpenComposite), not through SteamVR. If the overlay
+restarts during a game after the game recentered itself, press the button again. While no game is in front,
+these widgets are placed like in-place ones.
+
+### The Le Mans Ultimate widgets
 
 The racing widgets follow [TinyPedal](https://github.com/TinyPedal/TinyPedal) (GPL-3.0): the same telemetry
 from Le Mans Ultimate's built-in shared memory (`LMU_Data`), the same formulas for gaps and the radar,
@@ -160,6 +189,7 @@ protocol header for C and C++ is `sdk/include/pvrbo_plugin.h`.
 | `widgets[].widthMeters` | no | default width in VR (0.05-2, default 0.25). About 0.25 m at 0.8 m away is comfortable for text 30 px high in a 600 px wide image. |
 | `widgets[].onlyWhileDriving` | no | show it only while a supported sim is on track (default `false`) |
 | `settings` | no | up to 12 settings for the plugin's Settings tab, each a choice between 2-6 buttons: `id` (unique), `label`, `choices` (the button texts), `default` (index, 0 if left out) |
+| `shortcuts` | no | up to 6 things the user can bind a key or button to, in the plugin's Shortcuts tab: `id` (unique), `name`, `description` (when to set it and what it does), see *Shortcuts* below |
 | `widgets[].options` | no | up to 3 options of the same form, shown on the widget's page |
 
 The overlay keeps the choices in the plugin's presets: switching preset switches them too.
@@ -196,7 +226,8 @@ Each section is a 64-byte header followed by the image:
 | 20 | `host_flags` | overlay | bit 0 `SHOWN`: on screen now; bit 1 `EDITING`: the user is arranging widgets; bit 2 `DRIVING`: a supported sim is on track |
 | 24 | `frame_seq` | plugin | frame counter, see below |
 | 28 | `settings_seq` | overlay | goes up each time the settings file changes |
-| 32-63 | reserved | | zero |
+| 32-55 | `shortcut_presses[6]` | overlay | how many times each of the plugin's shortcuts was pressed |
+| 56-63 | reserved | | zero |
 
 The image is `height` rows of `width` pixels, top row first. Each pixel is 4 bytes: **B, G, R, A** with
 **premultiplied alpha** (color already multiplied by alpha), in sRGB. That's what Direct2D, Skia, Cairo,
@@ -232,6 +263,17 @@ read the file again when it changes.
 
 `theme` (`standard`, `detailed`, `large`, `minimal`) and `transparent` are the preset's look, in case you
 want to match it.
+
+**Shortcuts.** Don't read the keyboard or wheels yourself: list what your plugin can do under `shortcuts` in
+`plugin.json`. The user picks a key, or a wheel or gamepad button, for each on the plugin's page, and the overlay
+reads them with its own, over games too. On a press it adds 1 to `shortcut_presses[n]` (`n` = the shortcut's place
+in the list) in every widget's header. Remember the values you start with, compare them in your loop, and act on
+the difference. Watch one widget's header only. Nothing is bound until the user does it, and presses while the
+plugin is off are not counted.
+
+```json
+"shortcuts": [ { "id": "next_page", "name": "Next page", "description": "Shows the next page of the map" } ]
+```
 
 Opacity, fading, gaze dimming and placement are the overlay's job. Your image is shown as it is, faded
 as a whole.
@@ -307,7 +349,7 @@ A preset file:
 ```
 
 `position` (meters) and `orientation` (quaternion x, y, z, w) are relative to the recentered pose for
-`"world"` widgets (`"positions": "recentered"`) and to the head for `"head"` ones (+x right, +y up, -z
+`"world"` widgets (`"positions": "recentered"`), to the cockpit for `"game"` ones and to the head for `"head"` ones (+x right, +y up, -z
 forward). A widget without them appears at its default spot the next time it's shown. Presets from before
 `"positions"` existed kept raw tracking coordinates: their in-place widgets go back to their default spots
 once (sizes stay).
