@@ -24,6 +24,7 @@
 #include "models.h"
 #include "audio.h"
 #include "panel.h"
+#include "pickerpanel.h"
 #include "pimaxcapture.h"
 #include "pimaxconfig.h"
 #include "quality.h"
@@ -327,7 +328,7 @@ int runControllerPreview(const std::wstring& outDir) {
 
     int saved = 0;
     for (int hand = 0; hand < 2; ++hand) {
-        const ControllerModel model = loadControllerModel(device.get(), ctx.get(), hand);
+        const ControllerModel model = loadControllerModel(device.get(), ctx.get(), ControllerKind::Crystal, hand);
         if (!model.mesh.valid()) continue;
         // Hand pose at the origin pointing forward; view from 25 cm in front, slightly above and to the side.
         const Pose hand0{};
@@ -403,6 +404,8 @@ int runPanelPreview(const std::wstring& outDir) {
     busy.updateBadge = true;
     busy.battery[0] = 82;
     busy.battery[1] = 12;  // low: red
+    busy.clock = L"12:48";
+    busy.clockSuffix = L"PM";
     Panel::State oneController = idle;
     oneController.battery[1] = 64;
     const std::pair<const wchar_t*, Panel::State> states[] = {
@@ -419,6 +422,8 @@ int runPanelPreview(const std::wstring& outDir) {
     SettingsPanel::State ss;
     ss.size = 0.45f;
     ss.sizeText = L"62°";
+    ss.pictureNote = L"Any photo works. A 360° panorama (twice as wide as high) surrounds you.";
+    ss.clock12 = true;
     ss.distance = 0.26f;
     ss.distanceText = L"1.4 m";
     ss.hover = {SettingsControl::Recenter};
@@ -675,8 +680,8 @@ int runPanelPreview(const std::wstring& outDir) {
     ws.pluginName = L"System";
     ws.pluginOn = true;
     ws.tabs = {WidgetsTab::Widgets, WidgetsTab::Look, WidgetsTab::Presets, WidgetsTab::About};
-    const char* systemIds[] = {"fps", "frametime", "stability", "headset", "gpu", "cpu", "memory", "summary", "clock", "session"};
-    for (int i = 0; i < 10; ++i) {
+    const char* systemIds[] = {"fps", "frametime", "stability", "headset", "gpu", "cpu", "power", "memory", "summary", "clock", "session"};
+    for (size_t i = 0; i < std::size(systemIds); ++i) {
         widgets::Widget* w = findWidget(std::string(widgets::kSystemPluginId) + "/" + systemIds[i]);
         ws.widgets.push_back({w ? w->info().name : L"?", i == 0 ? L"With your head" : L"In place", i == 0 || i == 4 || i == 8,
                               thumb(std::string(widgets::kSystemPluginId) + "/" + systemIds[i])});
@@ -845,6 +850,46 @@ int runPanelPreview(const std::wstring& outDir) {
     ks.keys.assign(keyboardKeys().size(), 0);
     saveTextureBmp(device.get(), ctx.get(), keyboard.drawPreview(ks), {KeyboardPanel::kWidth, KeyboardPanel::kHeight},
                    outDir + L"\\keyboard_idle.bmp");
+
+    // File picker, with made-up folders and pictures.
+    PickerPanel picker;
+    if (!picker.initialize(nullptr, device.get(), ctx.get())) return 1;
+    std::vector<FilePlace> places = {{FilePlace::Kind::Pictures, L"Pictures", L"C:\\Users\\me\\Pictures"},
+                                     {FilePlace::Kind::Desktop, L"Desktop", L"C:\\Users\\me\\Desktop"},
+                                     {FilePlace::Kind::Downloads, L"Downloads", L"C:\\Users\\me\\Downloads"},
+                                     {FilePlace::Kind::Drive, L"C:  Windows", L"C:\\"},
+                                     {FilePlace::Kind::Drive, L"D:  Games and recordings", L"D:\\"},
+                                     {FilePlace::Kind::Removable, L"E:  CAMERA", L"E:\\"},
+                                     {FilePlace::Kind::Network, L"N:", L"N:\\"}};
+    FileListing pictures;
+    pictures.folder = L"C:\\Users\\me\\Pictures\\Holidays";
+    for (const wchar_t* name : {L"2025 Norway", L"2026 Alps", L"Panoramas"}) pictures.entries.push_back({name, true, {}});
+    for (int i = 1; i <= 20; ++i) {
+        pictures.entries.push_back({i == 3 ? L"A very long name that a phone, a download or a camera made up for a photo of a mountain lake.jpeg"
+                                           : L"IMG_" + std::to_wstring(2040 + i) + L".jpg",
+                                    false, L"24/08/2026  ·  " + std::to_wstring(2 + i % 5) + L".4 MB"});
+    }
+    const auto savePicker = [&](const PickerPanel::State& s, const FileListing& listing, const wchar_t* name) {
+        saveTextureBmp(device.get(), ctx.get(), picker.drawPreview(s, listing, places), {PickerPanel::kWidth, PickerPanel::kHeight},
+                       outDir + L"\\" + name + L".bmp");
+    };
+    PickerPanel::State ps;
+    ps.folder = pictures.folder;
+    ps.hover = {PickerControl::Entry, 1};
+    savePicker(ps, pictures, L"picker");
+    ps.selected = 5;
+    ps.scroll = 200;
+    ps.hover = {PickerControl::Open};
+    savePicker(ps, pictures, L"picker_selected");
+    FileListing unreadable;
+    unreadable.folder = L"E:\\";
+    unreadable.failed = true;
+    for (int i = 0; i < 6; ++i) places.push_back({FilePlace::Kind::Drive, std::wstring(1, static_cast<wchar_t>(L'P' + i)) + L":", L"P:\\"});
+    PickerPanel::State failed;
+    failed.folder = unreadable.folder;
+    failed.placeScroll = PickerPanel::maxPlaceScroll(places.size()) / 2;
+    failed.hover = {PickerControl::Cancel};
+    savePicker(failed, unreadable, L"picker_failed");
 
     // Games sheet with the real library (covers download into the cache on first use).
     GameLibrary library;
@@ -1100,9 +1145,10 @@ int runSystemTest() {
     for (int i = 0; i < 4; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1100));
         const auto r = hw.latest();
-        LOG("system test: #%llu CPU %ls %.0f%% (%zu threads, busiest %.0f%%) %d MHz | RAM %.1f / %.1f GB, this %.2f GB",
+        LOG("system test: #%llu CPU %ls %.0f%% (%zu threads, busiest %.0f%%) %d MHz %.0f C %.0f W | RAM %.1f / %.1f GB, this %.2f GB",
             static_cast<unsigned long long>(r.version), r.cpu.name.c_str(), r.cpu.load, r.cpu.cores.size(),
-            r.cpu.cores.empty() ? -1.0f : *std::max_element(r.cpu.cores.begin(), r.cpu.cores.end()), r.cpu.clockMhz, r.memory.usedGb,
+            r.cpu.cores.empty() ? -1.0f : *std::max_element(r.cpu.cores.begin(), r.cpu.cores.end()), r.cpu.clockMhz, r.cpu.tempC, r.cpu.powerW,
+            r.memory.usedGb,
             r.memory.totalGb, r.memory.gameGb);
         LOG("system test: GPU %ls %.0f%% VRAM %.1f / %.1f GB %.0f C %d MHz %.0f / %.0f W fan %d%%", r.gpu.name.c_str(), r.gpu.load,
             r.gpu.vramUsedGb, r.gpu.vramTotalGb, r.gpu.tempC, r.gpu.clockMhz, r.gpu.powerW, r.gpu.powerLimitW, r.gpu.fanPercent);
@@ -1167,6 +1213,26 @@ int runProbe() {
             char buf[512] = {};
             const int n = pvr_getTrackedDeviceStringProperty(session, pvrTrackedDevice_HMD, prop, buf, sizeof buf);
             LOG("probe: audio prop %d -> %d '%s'", static_cast<int>(prop), n, buf);
+        }
+        // Tracking and controllers (hold them where they're tracked while this runs).
+        LOG("probe: enable_lighthouse_tracking = %d, tracking style %d (1 IMU, 2 Lighthouse, 3 inside-out)",
+            pvr_getIntConfig(session, "enable_lighthouse_tracking", -12345),
+            pvr_getTrackedDeviceIntProperty(session, pvrTrackedDevice_HMD, pvrTrackedDeviceProp_Prop_HmdTrackingStyle_Int, -1));
+        pvrTrackingState ts{};
+        pvrInputState in{};
+        const pvrResult tr = pvr_getTrackingState(session, pvr_getTimeSeconds(env), &ts);
+        const pvrResult ir = pvr_getInputState(session, &in);
+        LOG("probe: tracking -> %d, input -> %d, head flags 0x%x", tr, ir, ts.HeadPose.StatusFlags);
+        for (int h = 0; h < 2; ++h) {
+            char type[128] = {};
+            pvr_getTrackedDeviceStringProperty(session, h == 0 ? pvrTrackedDevice_LeftController : pvrTrackedDevice_RightController,
+                                               pvrTrackedDeviceProp_ControllerType_String, type, sizeof type);
+            const auto& p = ts.HandPoses[h].ThePose.Position;
+            LOG("probe: hand %d type '%s' (%s) flags 0x%x at (%.2f, %.2f, %.2f) buttons 0x%04x trigger %.2f grip %.2f force %.2f "
+                "stick (%.2f, %.2f) pad (%.2f, %.2f)",
+                h, type, controllerKindName(controllerKindFromType(type)), ts.HandPoses[h].StatusFlags, p.x, p.y, p.z,
+                in.HandButtons[h], in.Trigger[h], in.Grip[h], in.GripForce[h], in.JoyStick[h].x, in.JoyStick[h].y, in.TouchPad[h].x,
+                in.TouchPad[h].y);
         }
         for (const char* key : {"support_hmd_volume_adjust", "volume", "hmd_volume", "audio_volume", "speaker_volume"}) {
             LOG("probe: config %s = int %d / float %.3f", key, pvr_getIntConfig(session, key, -12345),

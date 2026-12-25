@@ -209,4 +209,54 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
 }
 )";
 
+// The user's own picture in place of the scenery. A 2:1 picture is taken as a 360 degree panorama. Any other one
+// wraps around you like a tall cylinder, centered behind the screens, and is mirrored to go all the way around
+// without a seam; above and below it, its edges blur and darken into a plain ceiling and floor.
+inline constexpr char kPicture[] = R"(
+cbuffer Env : register(b0) {
+    float4 eyeRight;   // world-space eye basis
+    float4 eyeUp;
+    float4 eyeBack;
+    float4 eyePos;     // xyz
+    float4 tans;       // FOV tangents: left, right, up, down
+    float4 anchor;     // x, z, yaw, time (s)
+    float4 viewport;   // width, height, brightness
+    float4 picture;    // angle it spans (rad), half height (tangent; 0 = panorama), texels per radian, detail level
+                       // of the softest blur
+};
+Texture2D tex : register(t0);
+SamplerState samp : register(s0);   // across: wrap for a panorama, mirror otherwise; up and down: clamp
+
+static const float PI = 3.14159265;
+
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 uv = float2((id << 1) & 2, id & 2);       // full-screen triangle
+    return float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1);
+}
+
+float4 ps(float4 pos : SV_Position) : SV_Target {
+    float2 uv = pos.xy / viewport.xy;
+    float tx = lerp(-tans.x, tans.y, uv.x);
+    float ty = lerp(tans.z, -tans.w, uv.y);
+    float3 d = normalize(tx * eyeRight.xyz + ty * eyeUp.xyz - eyeBack.xyz);
+
+    // The detail level from the angle a pixel covers: the texture coordinates jump behind you, the angle doesn't.
+    float pixelAngle = max(length(ddx(d)), length(ddy(d)));
+    float lod = max(0.0, log2(max(pixelAngle * picture.z, 1e-6)));
+
+    float across = 0.5 - (atan2(-d.x, -d.z) - anchor.z) / picture.x;
+    float3 col;
+    if (picture.y <= 0.0) {
+        col = tex.SampleLevel(samp, float2(across, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / PI), lod).rgb;
+    } else {
+        float height = d.y / max(length(d.xz), 1e-4) / picture.y;   // -1 .. 1 on the picture
+        float beyond = max(abs(height) - 1.0, 0.0);
+        float blur = lerp(lod, max(lod, picture.w), smoothstep(0.0, 0.35, beyond));
+        col = tex.SampleLevel(samp, float2(across, 0.5 - 0.5 * clamp(height, -1.0, 1.0)), blur).rgb;
+        col *= 0.15 + 0.85 / (1.0 + 2.5 * beyond * beyond);
+    }
+    return float4(col * viewport.z, 1.0);
+}
+)";
+
 }  // namespace pd::shaders

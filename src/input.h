@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "PVR.h"
+#include "controllers.h"
 #include "layout.h"
 
 namespace pd {
@@ -63,8 +64,9 @@ struct LayoutAdjust {
 // Per-hand state for the laser renderer and the panel.
 struct HandRay {
     bool tracked = false;
+    bool gaze = false;             // the head stands in for this hand (hands-free mode)
     Vec3 origin, dir;              // world space
-    Quat orientation;              // controller orientation (without the pointer pitch offset)
+    Pose hand;                     // the runtime's hand pose (for the model; the ray may start and point elsewhere)
     bool hit = false;              // ray hits a screen
     bool onPanel = false;          // ray hits a UI panel (in front of the screens)
     int panelId = -1;              // which one, when onPanel
@@ -80,6 +82,9 @@ struct HandRay {
     bool grip = false;             // grip held
 };
 
+// Rewrites a hand's input as a Crystal controller would report it (see controllers.h).
+void adaptInput(ControllerAdapter& adapter, ControllerKind kind, int hand, pvrInputState& input);
+
 // The Windows mouse, as PointerInput uses it: SendInput, SetCursorPos and GetCursorPos (tests give a fake one).
 class MouseOutput {
 public:
@@ -94,6 +99,9 @@ public:
     explicit PointerInput(MouseOutput* mouse = nullptr) : m_mouse(mouse ? mouse : &m_systemMouse) {}
 
     void configure(float pitchDeg, float smoothing);
+
+    // What the hand holds: where its ray starts and points.
+    void setController(int hand, ControllerKind kind) { m_rayOffset[hand] = controllerRayOffset(kind, hand); }
 
     LayoutAdjust update(const pvrTrackingState& tracking, const pvrInputState& input,
                         const std::vector<ScreenTarget>& screens, const std::vector<PanelTarget>& panels, float dt,
@@ -140,6 +148,7 @@ private:
     MouseOutput m_systemMouse;
     MouseOutput* m_mouse;
     Quat m_pitchOffset;
+    Pose m_rayOffset[2];
     float m_smoothing = 0.5f;
     int m_activeHand = 1;
     int m_gazeHand = -1;

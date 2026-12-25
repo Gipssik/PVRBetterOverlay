@@ -61,6 +61,27 @@ Vec3 toVec(const pvrVector3f& v) { return {v.x, v.y, v.z}; }
 Quat toQuat(const pvrQuatf& q) { return {q.x, q.y, q.z, q.w}; }
 }  // namespace
 
+static_assert(button::kMenu == pvrButton_ApplicationMenu && button::kGrip == pvrButton_Grip &&
+              button::kTouchPad == pvrButton_TouchPad && button::kStick == pvrButton_JoyStick && button::kB == pvrButton_B);
+
+static_assert(kTrackingStyleLighthouse == pvrHmdTrackingStyle_Lighthouse);
+
+void adaptInput(ControllerAdapter& adapter, ControllerKind kind, int hand, pvrInputState& input) {
+    HandInput raw;
+    raw.buttons = input.HandButtons[hand];
+    raw.trigger = input.Trigger[hand];
+    raw.grip = input.Grip[hand];
+    raw.gripForce = input.GripForce[hand];
+    raw.stickX = input.JoyStick[hand].x;
+    raw.stickY = input.JoyStick[hand].y;
+    raw.padX = input.TouchPad[hand].x;
+    raw.padY = input.TouchPad[hand].y;
+    const HandInput out = adapter.adapt(kind, raw);
+    input.HandButtons[hand] = out.buttons;
+    input.Grip[hand] = out.grip;
+    input.JoyStick[hand] = {out.stickX, out.stickY};
+}
+
 void MouseOutput::send(DWORD flags, int data) {
     INPUT in{};
     in.type = INPUT_MOUSE;
@@ -86,9 +107,12 @@ HandRay PointerInput::castRay(int hand, const pvrTrackingState& tracking, const 
         return r;
     }
     r.tracked = true;
-    r.origin = toVec(state.ThePose.Position);
-    r.orientation = toQuat(state.ThePose.Orientation);
-    r.dir = rotate(hand == m_gazeHand ? r.orientation : r.orientation * m_pitchOffset, {0, 0, -1});
+    r.gaze = hand == m_gazeHand;
+    r.hand = {toQuat(state.ThePose.Orientation), toVec(state.ThePose.Position)};
+    // The gaze is the head's own pose: no controller's aim offset, no laser tilt.
+    const Pose ray = r.gaze ? r.hand : compose(r.hand, m_rayOffset[hand]);
+    r.origin = ray.position;
+    r.dir = rotate(r.gaze ? ray.orientation : ray.orientation * m_pitchOffset, {0, 0, -1});
 
     // What's drawn on top wins (the higher layer), then the nearer of the same layer.
     float bestT = 1e9f;

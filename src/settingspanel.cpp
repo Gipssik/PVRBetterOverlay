@@ -76,6 +76,11 @@ constexpr D2D1_RECT_F kCurvedRect{470, 400, 730, 460};
 constexpr D2D1_RECT_F kFlatRect{745, 400, 1005, 460};
 constexpr D2D1_RECT_F kRecenterRect{60, 760, 480, 900};
 constexpr D2D1_RECT_F kRoomSetupRect{500, 760, 920, 900};
+constexpr D2D1_RECT_F kClockRect{940, 760, 1540, 900};
+constexpr D2D1_RECT_F kSceneryRect{470, 625, 730, 685};
+constexpr D2D1_RECT_F kPictureRect{745, 625, 1005, 685};
+constexpr D2D1_RECT_F kChooseRect{1020, 625, 1540, 685};
+constexpr D2D1_RECT_F kPictureNoteRect{470, 692, 1540, 740};
 
 // Headset tab rows.
 constexpr float kHsVolume = 190, kHsBrightness = 340, kHsDimming = 480;
@@ -283,6 +288,10 @@ SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
             if (inside(rowRect(kRow[3]), x, y)) return {SettingsControl::Environment};
             if (inside(kRecenterRect, x, y)) return {SettingsControl::Recenter};
             if (inside(kRoomSetupRect, x, y)) return {SettingsControl::RoomSetup};
+            if (inside(kClockRect, x, y)) return {SettingsControl::Clock12};
+            if (inside(kSceneryRect, x, y)) return {SettingsControl::BackgroundScenery};
+            if (inside(kPictureRect, x, y)) return {SettingsControl::BackgroundPicture};
+            if (!s.choosingPicture && inside(kChooseRect, x, y)) return {SettingsControl::BackgroundChoose};
             break;
         case SettingsTab::Headset:
             if (s.volumeValid) {
@@ -630,7 +639,15 @@ void SettingsPanel::draw(const State& s) {
             d2d->DrawText(L"Layout", 6, m_labelFormat.get(), {kLabelLeft, kRow[2] - 40, kTrackLeft - 20, kRow[2] + 40}, brush);
             drawButton(kCurvedRect, SettingsControl::Curved, nullptr, L"Curved", s.curved, s);
             drawButton(kFlatRect, SettingsControl::Flat, nullptr, L"Flat", !s.curved, s);
-            drawToggle(kRow[3], SettingsControl::Environment, L"Environment", s.environment, s, L"Clouds when no game runs");
+            drawToggle(kRow[3], SettingsControl::Environment, L"Environment", s.environment, s, L"Shown when no game runs");
+            brush->SetColor(s.environment ? kText : kTextDim);
+            d2d->DrawText(L"Background", 10, m_labelFormat.get(), {kLabelLeft, 615, kTrackLeft - 20, 695}, brush);
+            drawButton(kSceneryRect, SettingsControl::BackgroundScenery, nullptr, L"Clouds", s.environment && !s.pictureOn, s);
+            drawButton(kPictureRect, SettingsControl::BackgroundPicture, nullptr, L"My picture", s.environment && s.pictureOn, s);
+            drawButton(kChooseRect, SettingsControl::BackgroundChoose, nullptr,
+                       s.choosingPicture ? L"Reading the picture…" : L"Choose a picture…", false, s, -1, !s.choosingPicture);
+            drawNote(kPictureNoteRect, s.pictureNote, s.pictureError ? kError : kTextDim);
+            drawButton(kClockRect, SettingsControl::Clock12, L"\uE823", s.clock12 ? L"12-hour clock" : L"24-hour clock", false, s);
             drawButton(kRecenterRect, SettingsControl::Recenter, L"", L"Recenter", false, s);       // Location
             drawButton(kRoomSetupRect, SettingsControl::RoomSetup, L"", L"Room setup", false, s);   // Home
             break;
@@ -1138,8 +1155,10 @@ void SettingsPanel::drawTips(const State& s) {
         {L"Keyboard",
          {L"Pull the trigger on a key to press it; keep holding to hold it (letters and arrows repeat).",
           L"One capital: pull the trigger on Shift, move to the letter, let go. Works with Ctrl / Alt too.",
-          L"Click the stick on a key to latch it down; click it again to let go. Latch Ctrl and Shift, "
-          L"then press Esc for Ctrl+Shift+Esc.",
+          s.viveControllers ? L"Press the trackpad's center on a key to latch it down; again to let go. Latch Ctrl and "
+                              L"Shift, then press Esc for Ctrl+Shift+Esc."
+                            : L"Click the stick on a key to latch it down; click it again to let go. Latch Ctrl and Shift, "
+                              L"then press Esc for Ctrl+Shift+Esc.",
           L"The globe key switches to the next input language (like Win+Space).",
           L"Latched keys let go when the keyboard closes or the overlay hides."}},
         {L"Without controllers",
@@ -1150,8 +1169,10 @@ void SettingsPanel::drawTips(const State& s) {
     };
     const Section right[] = {
         {L"Controllers",
-         {L"Point + trigger: click and drag. B / Y: right click. Stick: scroll.",
-          L"Grip + stick up / down: resize all screens. Grip + stick left / right: closer / farther.",
+         {s.viveControllers ? L"Point + trigger: click and drag. Menu button: right click. Press the trackpad's edge: scroll."
+                            : L"Point + trigger: click and drag. B / Y: right click. Stick: scroll.",
+          s.viveControllers ? L"Grip + trackpad top / bottom: resize all screens. Grip + trackpad left / right: closer / farther."
+                            : L"Grip + stick up / down: resize all screens. Grip + stick left / right: closer / farther.",
           L"Moving the physical mouse takes the cursor; turning the controller or clicking takes it back.",
           L"While an administrator window is in front, Windows keeps the cursor and keys from the overlay. "
           L"Click another window with the mouse."}},

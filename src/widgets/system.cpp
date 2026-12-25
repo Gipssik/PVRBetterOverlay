@@ -35,6 +35,11 @@ Rgba toneColor(int tone) {
 // GPU temperatures: fine below 75 °C, warm to 85 °C, hot above.
 Rgba gpuTempColor(float t) { return t < 0 ? c::kFaint : t < 75 ? c::kText : t < 85 ? c::kWarn : c::kBad; }
 
+// CPUs run hotter by design: fine below 80 °C, warm to 90 °C, close to the limit above.
+Rgba cpuTempColor(float t) { return t < 0 ? c::kFaint : t < 80 ? c::kText : t < 90 ? c::kWarn : c::kBad; }
+
+std::wstring watts(float w) { return w < 0 ? std::wstring(kDash) : fmt(L"%.0f W", w); }
+
 std::wstring percent(float v) { return v < 0 ? std::wstring(kDash) : fmt(L"%.0f%%", v); }
 
 std::wstring duration(double seconds) {
@@ -528,8 +533,10 @@ private:
 class CpuWidget : public Widget {
 public:
     CpuWidget() {
-        m_info = {"cpu", L"CPU", L"Processor load, the busiest thread (games often wait on one) and the clock", 560, 250, 0.2f,
-                  0.0f, -0.04f, 0.85f, false, 2, {{"threads", L"Every thread", {L"Hide", L"Show"}, 0}}};
+        m_info = {"cpu", L"CPU", L"Processor load, the busiest thread (games often wait on one), clock, power and temperature (with a "
+                                  L"monitoring program running)", 560, 290, 0.2f,
+                  0.0f, -0.04f, 0.85f, false, 2, {{"threads", L"Every thread", {L"Hide", L"Show"}, 0},
+                                                  {"sensors", L"Temp and power", {L"Show", L"Hide"}, 0}}};
     }
     const WidgetInfo& info() const override { return m_info; }
     void canvasSize(const std::vector<int>& options, Style style, int& width, int& height) const override {
@@ -540,7 +547,7 @@ public:
             return;
         }
         const bool threads = opt(options, 0, 0) == 1;
-        height = px(m.top() + loadHeight(m) + m.rowH + (threads ? 140 * kit::scale(m) : 0) + kit::tail(m));
+        height = px(m.top() + loadHeight(m) + (opt(options, 1, 0) == 0 ? 2 : 1) * m.rowH + (threads ? 140 * kit::scale(m) : 0) + kit::tail(m));
     }
     void draw(Canvas& cv, const DrawContext& ctx) override {
         const auto& cpu = data(ctx).cpu;
@@ -549,8 +556,11 @@ public:
         cv.plate(full(cv));
         const float busiest = cpu.cores.empty() ? -1 : *std::max_element(cpu.cores.begin(), cpu.cores.end());
         const std::wstring clock = cpu.clockMhz < 0 ? std::wstring(kDash) : fmt(L"%.2f GHz", cpu.clockMhz / 1000.0);
+        const std::wstring temp = cpu.tempC < 0 ? std::wstring(kDash) : fmt(L"%.0f°C", cpu.tempC);
+        const bool sensors = ctx.option(1) == 0;
         if (m.detail == Detail::Bare) {
-            barePair(cv, percent(cpu.load), cpu.load < 0 ? c::kFaint : c::kText, L"CPU", clock, c::kText);
+            barePair(cv, percent(cpu.load), cpu.load < 0 ? c::kFaint : c::kText, L"CPU",
+                     sensors && cpu.tempC >= 0 ? temp : clock, sensors && cpu.tempC >= 0 ? cpuTempColor(cpu.tempC) : c::kText);
             return;
         }
         std::wstring name = cpu.name.empty() ? L"" : shortCpuName(cpu.name);
@@ -563,10 +573,16 @@ public:
         const Rgba busyColor = busiest >= 95 ? c::kWarn : c::kText;
         if (m.detail == Detail::Essential) {
             row(cv, L"Busiest thread", percent(busiest), x0, x1, y, busyColor);
+            if (sensors) row(cv, L"Temperature", temp, x0, x1, y += m.rowH, cpuTempColor(cpu.tempC));
         } else {
             const float mid = (x0 + x1) / 2, gap = 16 * k;
             row(cv, L"Busiest thread", percent(busiest), x0, mid - gap, y, busyColor, 0.93f);
             row(cv, L"Clock", clock, mid + gap, x1, y, c::kText, 0.93f);
+            if (sensors) {
+                y += m.rowH;
+                row(cv, L"Temp", temp, x0, mid - gap, y, cpuTempColor(cpu.tempC), 0.93f);
+                row(cv, L"Power", watts(cpu.powerW), mid + gap, x1, y, cpu.powerW < 0 ? c::kFaint : c::kText, 0.93f);
+            }
         }
         y += m.rowH;
         if (ctx.option(0) == 1 && !cpu.cores.empty()) {
@@ -584,6 +600,64 @@ public:
     }
 
 private:
+    WidgetInfo m_info;
+};
+
+// ---- Power -----------------------------------------------------------------------------------------------
+
+class PowerWidget : public Widget {
+public:
+    PowerWidget() {
+        m_info = {"power", L"Power", L"What the CPU and graphics card draw together, and the energy used since you put the headset on",
+                  520, 320, 0.19f, 0.32f, -0.24f, 0.85f, false, 2, {}};
+    }
+    const WidgetInfo& info() const override { return m_info; }
+    void canvasSize(const std::vector<int>&, Style style, int& width, int& height) const override {
+        const Metrics& m = metricsFor(style);
+        width = px(pick(style, 520.0f, 500.0f, 600.0f, 300.0f));
+        height = px(m.detail == Detail::Bare ? bareHeight(m) : m.top() + loadHeight(m) + rows(m) * m.rowH + kit::tail(m));
+    }
+    void draw(Canvas& cv, const DrawContext& ctx) override {
+        const auto& d = data(ctx);
+        const Metrics& m = cv.metrics();
+        const float k = kit::scale(m);
+        cv.plate(full(cv));
+        const bool known = d.power.totalW >= 0;
+        // Wh while that's easier to picture, then kWh.
+        const std::wstring used = d.power.usedWh < 1000 ? fmt(L"%.0f Wh", d.power.usedWh) : fmt(L"%.2f kWh", d.power.usedWh / 1000);
+        if (m.detail == Detail::Bare) {
+            barePair(cv, watts(d.power.totalW), known ? c::kText : c::kFaint, L"Power", used, c::kText);
+            return;
+        }
+        const bool cpu = d.cpu.powerW >= 0, gpu = d.gpu.powerW >= 0;
+        cv.title(L"POWER", cpu && gpu ? L"CPU + GPU" : cpu ? L"CPU only" : gpu ? L"GPU only" : L"", c::kDim);
+        const float x0 = m.pad, x1 = cv.width() - m.pad;
+        // The bar is split between the two, in the colors of the dots in front of their rows.
+        const float share = known && d.power.totalW > 0 ? std::max(d.cpu.powerW, 0.0f) / d.power.totalW : 0.0f;
+        float y = loadBlock(cv, m.top(), watts(d.power.totalW), known, L"now", known ? 1.0f : 0.0f, c::kPurple);
+        const float barTop = m.top() + m.big * 0.85f * 1.2f + 2 * k;
+        if (share > 0) cv.bar({x0, barTop, x0 + (x1 - x0) * share, barTop + 8 * k}, 1.0f, cv.accent(), false, 4 * k);
+        const float dot = 10 * k, indent = dot + 10 * k;
+        const auto part = [&](const wchar_t* label, float w, const Rgba& color) {
+            const float cy = y + m.rowH / 2;
+            cv.fill({x0, cy - dot / 2, x0 + dot, cy + dot / 2}, color, dot / 2);
+            row(cv, label, watts(w), x0 + indent, x1, y, w < 0 ? c::kFaint : c::kText, 0.93f);
+            y += m.rowH;
+        };
+        if (cv.shows(Detail::Normal)) {
+            part(L"CPU", d.cpu.powerW, cv.accent());
+            part(L"GPU", d.gpu.powerW, c::kPurple);
+        }
+        if (cv.shows(Detail::Full)) {
+            row(cv, L"Peak", watts(d.power.peakW), x0, x1, y, d.power.peakW < 0 ? c::kFaint : c::kText, 0.93f);
+            y += m.rowH;
+        }
+        row(cv, L"Used this session", used, x0, x1, y, c::kText, m.detail == Detail::Essential ? 1.0f : 0.93f);
+    }
+
+private:
+    // Standard: CPU, GPU, used; Detailed adds the peak; Large only what was used.
+    static int rows(const Metrics& m) { return m.detail == Detail::Full ? 4 : m.detail == Detail::Normal ? 3 : 1; }
     WidgetInfo m_info;
 };
 
@@ -836,6 +910,7 @@ std::vector<std::unique_ptr<Widget>> makeSystemWidgets() {
     out.push_back(std::make_unique<HeadsetWidget>());
     out.push_back(std::make_unique<GpuWidget>());
     out.push_back(std::make_unique<CpuWidget>());
+    out.push_back(std::make_unique<PowerWidget>());
     out.push_back(std::make_unique<MemoryWidget>());
     out.push_back(std::make_unique<SummaryWidget>());
     out.push_back(std::make_unique<ClockWidget>());

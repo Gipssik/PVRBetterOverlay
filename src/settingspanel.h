@@ -2,7 +2,7 @@
 
 // The "Settings" sheet that slides up above the toolbar, with its tabs in a sidebar on the left (it scrolls
 // once they don't fit):
-//   Display:   size and distance sliders, curved/flat, environment, recenter, room setup
+//   Display:   size and distance sliders, curved/flat, environment and its background, recenter, room setup, clock
 //   Overlay:   hands-free mode (gaze and the headset's volume buttons), bringing the screens to you on show,
 //              staying installed after Pimax Play updates (the repair task)
 //   Shortcuts: keys, wheel and gamepad buttons for overlay actions (a keyboard key and an alternative each)
@@ -41,6 +41,10 @@ enum class SettingsControl {
     Curved,
     Flat,
     Environment,
+    BackgroundScenery,
+    BackgroundPicture,
+    BackgroundChoose,
+    Clock12,
     Recenter,
     RoomSetup,
     HeadsetVolume,
@@ -139,6 +143,7 @@ public:
         SettingsHit hover, pressed;
         float tabScroll = 0;  // sidebar, pixels
         float tipsScroll = 0; // Tips page, pixels
+        bool viveControllers = false;  // Tips names the wands' buttons
         float notesScroll = 0; // Updates tab release notes, pixels
         // Display
         bool theater = false;
@@ -148,6 +153,11 @@ public:
         std::wstring distanceText;
         bool curved = true;
         bool environment = true;
+        bool pictureOn = false;  // the user's picture instead of the clouds
+        bool choosingPicture = false;
+        std::wstring pictureNote;
+        bool pictureError = false;
+        bool clock12 = false;
         // Headset
         bool volumeValid = false;
         float volume = 0.5f;

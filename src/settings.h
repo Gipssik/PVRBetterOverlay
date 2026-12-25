@@ -23,8 +23,12 @@ struct Settings {
     AudioDefaults audioRestore;
     bool srgb = true;              // declare desktop pixels as sRGB to the compositor
     bool environment = true;       // draw our environment behind the screens when no game is running
+    std::wstring background;       // the user's own picture instead of the scenery (a file in this folder; empty = none)
+    bool backgroundOn = true;      // show it (off: the scenery, keeping the picture for later)
+    std::wstring clock = L"auto";  // the toolbar's clock: 12, 24, or auto = as Windows shows the time
     float pointerPitchDeg = 0.0f;  // tilt the laser relative to the controller's forward axis
     float pointerSmoothing = 0.5f; // 0 = raw, closer to 1 = steadier but laggier cursor
+    std::wstring controllerType = L"auto";  // auto, or crystal / index / vive if the runtime's answer is wrong
     bool updateCheck = true;       // check GitHub for new releases in the background
     std::wstring updateSkipped;    // release version the user chose to skip ("Skip this version")
     // Shortcuts: a keyboard key and an alternative (key, wheel or gamepad button) for each; none by default.
