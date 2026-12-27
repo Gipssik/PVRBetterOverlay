@@ -283,6 +283,8 @@ batteries under it (as Pimax Play reports them, while it runs).
     box or gamepad button). Point at a field and press what it should be; the X clears it. Esc cancels. An
     input does one thing: binding it again takes it from the action it was on. A wheel that isn't plugged in
     keeps its shortcuts (shown dimmed) until it's back. The game in front still gets the key or button.
+    Keys other programs send (a Stream Deck, for example) work too; the overlay's virtual keyboard doesn't set
+    off shortcuts.
     Plugins have their own shortcuts, on the Shortcuts tab of a plugin's page.
   - *Headset*: the headset's speaker **volume** and mute, like in Pimax's overlay (the headset's own audio
     device, whichever device is the Windows default); brightness and **local dimming** (on headsets that

@@ -27,6 +27,7 @@ INPUT keyInput(uint16_t vk, bool down) {
     const UINT scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX);
     INPUT in{};
     in.type = INPUT_KEYBOARD;
+    in.ki.dwExtraInfo = kVirtualKeyboardTag;
     in.ki.wVk = vk;
     in.ki.wScan = static_cast<WORD>(scan & 0xFF);
     in.ki.dwFlags = (down ? 0 : KEYEVENTF_KEYUP) | ((scan & 0xFF00) == 0xE000 ? KEYEVENTF_EXTENDEDKEY : 0);
