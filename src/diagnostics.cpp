@@ -499,6 +499,7 @@ int runPanelPreview(const std::wstring& outDir) {
                       L"• someone made their first contribution", L"• The release notes scroll"};
     ss.handsFree = true;
     ss.screensToView = false;
+    ss.swipeTyping = true;
     ss.autoRepair = true;
     // Recording: Pimax Play's capture settings.
     auto recChoice = [](std::vector<std::wstring> labels, int selected) {
@@ -659,9 +660,9 @@ int runPanelPreview(const std::wstring& outDir) {
         return t;
     };
     WidgetsPanel::State ws;
-    ws.plugins = {{L"Sim racing", L"Delta, lap times, relative, standings, fuel and energy, tyres, inputs, gear and revs, a "
-                                  L"proximity radar and damage, from Le Mans Ultimate's telemetry.",
-                   L"Built in · Le Mans Ultimate · 4 of 10 widgets on", L"", true, false, false},
+    ws.plugins = {{L"Le Mans Ultimate", L"Delta, lap times, relative, standings, fuel and energy, tyres, inputs, gear and revs, a "
+                                  L"proximity radar and damage, from the game's telemetry.",
+                   L"Built in · 4 of 10 widgets on", L"", true, false, false},
                   {L"System", L"Frame rate and frame time, stability, the headset's settings, GPU, CPU, memory, a clock and "
                               L"the session time.",
                    L"Built in · 3 of 10 widgets on", L"", true, false, false},
@@ -695,6 +696,7 @@ int runPanelPreview(const std::wstring& outDir) {
     ws.scroll = 0;
 
     ws.tab = WidgetsTab::Look;
+    ws.allAnchor = 1;
     ws.hover = {WidgetsControl::Style, 2};
     for (int k = 0; k < widgets::kStyleCount; ++k) {
         const auto style = static_cast<widgets::Style>(k);
@@ -735,6 +737,17 @@ int runPanelPreview(const std::wstring& outDir) {
     ws.locked = true;
     saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
                    outDir + L"\\widgets_page.bmp");
+
+    // Le Mans Ultimate's shortcut.
+    ws.view = WidgetsView::Plugin;
+    ws.pluginName = L"Le Mans Ultimate";
+    ws.tabs = {WidgetsTab::Widgets, WidgetsTab::Look, WidgetsTab::Presets, WidgetsTab::Shortcuts, WidgetsTab::About};
+    ws.tab = WidgetsTab::Shortcuts;
+    ws.hover = {WidgetsControl::ShortcutClear, 1};
+    for (const auto& d : widgets::racingShortcuts()) ws.shortcuts.push_back({d.name, {L"", L"MOZA R5 Base: Button 19"}, {}, d.description});
+    ws.shortcutNote = L"Shortcuts work over games too. The game still gets the key or button.";
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_shortcuts.bmp");
 
     // An installed plugin: its own settings, About with Remove.
     ws.view = WidgetsView::Plugin;
@@ -850,6 +863,20 @@ int runPanelPreview(const std::wstring& outDir) {
     ks.keys.assign(keyboardKeys().size(), 0);
     saveTextureBmp(device.get(), ctx.get(), keyboard.drawPreview(ks), {KeyboardPanel::kWidth, KeyboardPanel::kHeight},
                    outDir + L"\\keyboard_idle.bmp");
+    // A swipe through "hello", with the words of the one before it.
+    ks.choices = {L"will", L"well", L"we'll", L"Will"};
+    ks.chosen = 1;
+    ks.hoverChoice = 2;
+    for (const SwipePoint p : {SwipePoint{7.3f, 3.5f}, {5.5f, 3.1f}, {4.1f, 2.6f}, {4.4f, 2.8f}, {8.0f, 3.3f}, {10.3f, 3.5f}, {10.1f, 2.6f}}) {
+        ks.trails[1].push_back(p);
+    }
+    saveTextureBmp(device.get(), ctx.get(), keyboard.drawPreview(ks), {KeyboardPanel::kWidth, KeyboardPanel::kHeight},
+                   outDir + L"\\keyboard_swipe.bmp");
+    ks.trails[1].clear();
+    ks.choices = {L"+ Add \u201C\u0440\u043E\u0437\u0440\u044F\u0434\u0436\u0435\u043D\u0438\u0439\u201D"};
+    ks.chosen = ks.hoverChoice = -1;
+    saveTextureBmp(device.get(), ctx.get(), keyboard.drawPreview(ks), {KeyboardPanel::kWidth, KeyboardPanel::kHeight},
+                   outDir + L"\\keyboard_add_word.bmp");
 
     // File picker, with made-up folders and pictures.
     PickerPanel picker;

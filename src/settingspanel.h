@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "shortcutfield.h"
 #include "uisurface.h"
 
 namespace pd {
@@ -90,6 +91,7 @@ enum class SettingsControl {
     // Overlay
     HandsFree,
     ScreensToView,
+    SwipeTyping,
     AutoRepair,
     // Recording: choices take an index
     RecResolution,
@@ -121,14 +123,6 @@ public:
     static constexpr int kContentWidth = 1600;  // a tab's page, right of the sidebar
     static constexpr int kWidth = kSidebarWidth + kContentWidth;
     static constexpr int kHeight = 1000;
-
-    // One row of the Shortcuts tab: the action, and what each column shows (empty = not set).
-    struct ShortcutRow {
-        std::wstring name;
-        std::wstring keys[2];
-        bool missing[2] = {};  // bound to a device that isn't plugged in
-        bool operator==(const ShortcutRow&) const = default;
-    };
 
     // A row of choices (Quad Views levels...): labels, which one is on (-1 = none), and whether it can be used.
     struct Choice {
@@ -232,6 +226,7 @@ public:
         bool handsFreeSupported = true;
         std::wstring handsFreeNote;           // why it can't be used, if it can't
         bool screensToView = false;
+        bool swipeTyping = false;
         bool autoRepair = true;
         bool autoRepairEnabled = true;        // the switch can be used
         std::wstring autoRepairNote;          // why not, or what it needs

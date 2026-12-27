@@ -24,6 +24,7 @@ struct PluginManifest {
     std::vector<std::wstring> args;
     std::vector<WidgetInfo> widgets;
     std::vector<OptionDef> settings;  // the plugin's own settings, shown in its Settings tab
+    std::vector<ShortcutDef> shortcuts;  // what the user can bind a key or button to, in its Shortcuts tab
     std::wstring folder;            // full path
 };
 
@@ -44,6 +45,8 @@ public:
     std::wstring settingsFile(const std::string& id) const;
     // The settings file was rewritten: tell the plugin (settings_seq in each of its sections).
     void settingsChanged(const std::string& id);
+    // A shortcut of the plugin (its place in plugin.json) was pressed: tell it (shortcut_presses in each section).
+    void shortcutPressed(const std::string& id, size_t index);
     const std::vector<PluginManifest>& plugins() const { return m_manifests; }
     const PluginManifest* find(const std::string& id) const;
 

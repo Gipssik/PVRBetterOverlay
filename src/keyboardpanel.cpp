@@ -11,6 +11,7 @@ namespace pd {
 
 namespace {
 constexpr float kGap = 10;  // between keys, in pixels
+constexpr float kChoicesLeft = 1, kChoicesW = 12, kChoicesH = 0.8f;  // key units: F1 to F12
 
 const D2D1_COLOR_F kBackground{0.07f, 0.08f, 0.11f, 0.90f};
 const D2D1_COLOR_F kBorder{1, 1, 1, 0.08f};
@@ -70,9 +71,60 @@ bool KeyboardPanel::initialize(pvrSessionHandle session, ID3D11Device* device, I
 void KeyboardPanel::shutdown() { m_surface.shutdown(); }
 
 int KeyboardPanel::hitTest(float u, float v) const {
-    const float x = (u * kWidth - kMargin) / kUnit;
-    const float y = (v * kHeight - kMargin) / kUnit;
-    return keyAt(x, y);
+    const SwipePoint p = keyPoint(u, v);
+    return keyAt(p.x, p.y);
+}
+
+SwipePoint KeyboardPanel::keyPoint(float u, float v) {
+    return {(u * kWidth - kMargin) / kUnit, (v * kHeight - kMargin) / kUnit};
+}
+
+int KeyboardPanel::choiceAt(float u, float v, size_t count) {
+    const SwipePoint p = keyPoint(u, v);
+    if (count == 0 || p.y < 0 || p.y >= 1 || p.x < kChoicesLeft || p.x >= kChoicesLeft + kChoicesW) return -1;
+    return static_cast<int>((p.x - kChoicesLeft) / kChoicesW * static_cast<float>(count));
+}
+
+void KeyboardPanel::drawChoices(const State& s) {
+    auto* d2d = m_surface.d2d();
+    auto* brush = m_surface.brush();
+    const float w = kChoicesW / static_cast<float>(s.choices.size());
+    for (size_t i = 0; i < s.choices.size(); ++i) {
+        const int n = static_cast<int>(i);
+        const KeyDef slot{0, kChoicesLeft + w * static_cast<float>(i), 0, w, kChoicesH};
+        const D2D1_RECT_F r = keyRect(slot);
+        const float hover = n == s.hoverChoice ? 0.14f : 0.0f;
+        brush->SetColor({kAccent.r, kAccent.g, kAccent.b, (n == s.chosen ? 0.38f : 0.14f) + hover});
+        d2d->FillRoundedRectangle({r, 16, 16}, brush);
+        brush->SetColor(kText);
+        d2d->DrawText(s.choices[i].c_str(), static_cast<UINT32>(s.choices[i].size()), m_wordFormat.get(),
+                      {r.left + 4, r.top, r.right - 4, r.bottom}, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+}
+
+void KeyboardPanel::drawTrail(const std::vector<SwipePoint>& trail) {
+    if (trail.size() < 2) return;
+    auto* d2d = m_surface.d2d();
+    winrt::com_ptr<ID2D1Factory> factory;
+    d2d->GetFactory(factory.put());
+    if (!m_trailStyle) {
+        D2D1_STROKE_STYLE_PROPERTIES style{};
+        style.startCap = style.endCap = style.dashCap = D2D1_CAP_STYLE_ROUND;
+        style.lineJoin = D2D1_LINE_JOIN_ROUND;
+        style.miterLimit = 1;
+        factory->CreateStrokeStyle(style, nullptr, 0, m_trailStyle.put());
+    }
+    // One shape rather than separate lines, which would show darker where they overlap.
+    winrt::com_ptr<ID2D1PathGeometry> path;
+    winrt::com_ptr<ID2D1GeometrySink> sink;
+    if (FAILED(factory->CreatePathGeometry(path.put())) || FAILED(path->Open(sink.put()))) return;
+    const auto pixel = [](SwipePoint p) { return D2D1_POINT_2F{kMargin + p.x * kUnit, kMargin + p.y * kUnit}; };
+    sink->BeginFigure(pixel(trail.front()), D2D1_FIGURE_BEGIN_HOLLOW);
+    for (size_t i = 1; i < trail.size(); ++i) sink->AddLine(pixel(trail[i]));
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    if (FAILED(sink->Close())) return;
+    m_surface.brush()->SetColor({kAccent.r, kAccent.g, kAccent.b, 0.7f});
+    d2d->DrawGeometry(path.get(), m_surface.brush(), 14, m_trailStyle.get());
 }
 
 void KeyboardPanel::draw(const State& s) {
@@ -89,6 +141,7 @@ void KeyboardPanel::draw(const State& s) {
     const auto& keys = keyboardKeys();
     for (size_t i = 0; i < keys.size(); ++i) {
         const KeyDef& k = keys[i];
+        if (!s.choices.empty() && k.vk >= VK_F1 && k.vk <= VK_F12) continue;
         const uint8_t f = i < s.keys.size() ? s.keys[i] : 0;
         const D2D1_RECT_F r = keyRect(k);
         const D2D1_ROUNDED_RECT rr{r, 16, 16};
@@ -128,6 +181,8 @@ void KeyboardPanel::draw(const State& s) {
             d2d->DrawText(label.c_str(), static_cast<UINT32>(label.size()), m_charFormat.get(), textRect, brush);
         }
     }
+    if (!s.choices.empty()) drawChoices(s);
+    for (const auto& trail : s.trails) drawTrail(trail);
 }
 
 bool KeyboardPanel::update(const State& state) {

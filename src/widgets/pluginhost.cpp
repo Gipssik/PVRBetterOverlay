@@ -84,6 +84,40 @@ bool parseOptions(const JsonObject& o, const wchar_t* key, size_t max, std::vect
     return true;
 }
 
+bool parseShortcuts(const JsonObject& o, std::vector<ShortcutDef>& out, std::wstring& error) {
+    if (!o.HasKey(L"shortcuts")) return true;
+    const std::wstring where = L"plugin.json: \"shortcuts\"";
+    if (o.GetNamedValue(L"shortcuts").ValueType() != JsonValueType::Array) {
+        error = where + L" must be a list";
+        return false;
+    }
+    for (const auto& v : o.GetNamedArray(L"shortcuts")) {
+        // Every entry counts: the plugin gets presses by an entry's place in the list.
+        ShortcutDef d;
+        if (v.ValueType() == JsonValueType::Object) {
+            const JsonObject j = v.GetObject();
+            d = {toUtf8(jstr(j, L"id")), jstr(j, L"name"), jstr(j, L"description")};
+        }
+        if (!validId(d.id)) {
+            error = where + L": an entry's \"id\" is missing or invalid";
+            return false;
+        }
+        if (d.name.empty()) d.name = fromUtf8(d.id);
+        for (const auto& other : out) {
+            if (other.id == d.id) {
+                error = where + L": \"" + fromUtf8(d.id) + L"\" is there twice";
+                return false;
+            }
+        }
+        out.push_back(std::move(d));
+    }
+    if (out.size() > kMaxPluginShortcuts) {
+        error = where + L" has more than " + std::to_wstring(kMaxPluginShortcuts) + L" entries";
+        return false;
+    }
+    return true;
+}
+
 std::wstring sectionName(const std::string& plugin, const std::string& widget) {
     return L"Local\\PVRBetterOverlay.Plugin." + fromUtf8(plugin) + L"." + fromUtf8(widget);
 }
@@ -255,6 +289,7 @@ bool parseManifest(const std::string& json, PluginManifest& m, std::wstring& err
         error = L"plugin.json: \"widgets\" lists no widget";
         return false;
     }
+    if (!parseShortcuts(o, m.shortcuts, error)) return false;
     return parseOptions(o, L"settings", 12, m.settings, error);
 }
 
@@ -267,6 +302,15 @@ void PluginHost::settingsChanged(const std::string& id) {
     if (it == m_running.end()) return;
     for (auto& [widget, s] : it->second.sections) {
         if (s.view) InterlockedIncrement(reinterpret_cast<volatile LONG*>(&static_cast<PvrboFrameHeader*>(s.view)->settings_seq));
+    }
+}
+
+static_assert(kMaxPluginShortcuts == PVRBO_MAX_SHORTCUTS);
+void PluginHost::shortcutPressed(const std::string& id, size_t index) {
+    const auto it = m_running.find(id);
+    if (it == m_running.end() || index >= kMaxPluginShortcuts) return;
+    for (auto& [widget, s] : it->second.sections) {
+        if (s.view) InterlockedIncrement(reinterpret_cast<volatile LONG*>(&static_cast<PvrboFrameHeader*>(s.view)->shortcut_presses[index]));
     }
 }
 

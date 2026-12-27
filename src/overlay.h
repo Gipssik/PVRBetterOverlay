@@ -3,7 +3,9 @@
 #include <windows.h>
 #include <d3d11.h>
 
+#include <array>
 #include <deque>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,6 +17,7 @@
 #include "capture.h"
 #include "eyelayer.h"
 #include "fpsmeter.h"
+#include "gamepose.h"
 #include "input.h"
 #include "models.h"
 #include "gamespanel.h"
@@ -33,6 +36,8 @@
 #include "recorder.h"
 #include "settings.h"
 #include "settingspanel.h"
+#include "swipegesture.h"
+#include "swipetyper.h"
 #include "system/batteryreader.h"
 #include "system/systemsource.h"
 #include "updater.h"
@@ -76,7 +81,9 @@ private:
     void copyFreshFrames();
     void updateMipCopies();
     bool ensureContentLayer();
-    void recenter(const pvrPosef& head);
+    void recenter(const pvrPosef& head);                     // only the overlay
+    void gameRecentered(const pvrPosef& head);              // the game recentered by itself: follow it
+    void recenterRuntime(const pvrPosef& head, double now);  // the overlay, the game and SteamVR
     void handleSystemButton(const pvrInputState& input, const pvrTrackingState& tracking, double now);
     void watchVisibleApp(double now);
     void applyLayoutAdjust(const LayoutAdjust& adjust, float dt, double now);
@@ -115,7 +122,15 @@ private:
     void updateShortcuts(const pvrPosef& head, double now);
     void runShortcut(Shortcut shortcut, const pvrPosef& head);
     void updateInputWanted();
-    void startShortcutCapture(int row, int column, double now);
+    // `plugin` empty: a row of Settings > Shortcuts; else of that plugin's Shortcuts tab.
+    void shortcutFieldClicked(const std::string& plugin, int row, int column, double now);
+    void clearShortcut(const std::string& plugin, int row, int column);
+    std::array<InputCode, 2>* shortcutBinding(const std::string& plugin, int row);  // null: no such row
+    std::wstring shortcutName(const std::string& plugin, int row) const;
+    void runPluginShortcut(const std::string& plugin, size_t index, const pvrPosef& head);
+    ShortcutRow shortcutRow(const std::wstring& name, const std::array<InputCode, 2>& codes, std::wstring& missing) const;
+    std::wstring shortcutNoteText(const std::wstring& missing, bool& warn) const;
+    void startShortcutCapture(const std::string& plugin, int row, int column, double now);
     void stopShortcutCapture();
     bool shortcutMatches(const InputCode& binding, const InputCode& pressed) const;
 
@@ -152,6 +167,18 @@ private:
     void openSheet(Sheet sheet);
     void setKeyboardOpen(bool open);
     void updateUi(const PanelTarget& sheet, const pvrInputState& input, const pvrPosef& head, float dt, double now);
+    // Swipe typing (Settings > Overlay). A letter key's press waits in m_swipe until it's a click, a hold or a swipe.
+    bool canSwipeFrom(int key) const;
+    void pressLetter(int hand, int key, double now);
+    void takeSwipeResults(double now);
+    // Before a key goes to Windows: adds the space a swiped word needs after it, deletes the whole word with Backspace.
+    void beforeKey(int key);
+    // The caret may be anywhere now: no spaces, no replacing.
+    void forgetTyped();
+    // `word` was typed after deleting a swiped one: remembers it if the swipe could have meant it.
+    void learnFrom(const std::wstring& word);
+    std::vector<std::wstring> swipeChoices() const;
+    void pickSwipeChoice(size_t index, double now);
     void updateKeyboardInput(const PanelTarget& keyboard, const pvrInputState& input, double now);
     void activateSetting(const SettingsHit& hit, const pvrPosef& head, double now);
     Panel::State panelState() const;
@@ -385,6 +412,19 @@ private:
     bool m_keyboardOpen = false;
     float m_keyboardAnim = 0;  // 0 closed .. 1 open
     KeyInjector m_keys;
+    SwipeTyper m_swipeTyper;
+    SwipeGesture m_swipe[2];
+    AutoSpace m_autoSpace;
+    struct Swiped {
+        std::wstring typed;               // empty = none
+        std::vector<std::wstring> words;  // everything the swipe could be, best first
+    };
+    Swiped m_swiped;             // the word just typed: can be replaced, and Backspace deletes it whole
+    Swiped m_rejected;           // a word just deleted that way
+    std::wstring m_offeredWord;  // typed key by key and not in the word list: "Add"
+    double m_choicesUntil = 0;
+    HWND m_typedWindow = nullptr;  // where all that went
+    double m_keyPressedAt[2] = {};
     bool m_stickDown[2] = {};
     uintptr_t m_keyboardLayout = 0;  // foreground window's input language (HKL), for the labels
     bool m_capsOn = false;
@@ -433,11 +473,17 @@ private:
 
     bool m_wasMounted = false;
     bool m_needsMountRecenter = false;
+    double m_reanchorUntil = 0;  // after a runtime recenter: anchor to the head until then (0 = off)
 
     // Screen off after a while without headset motion (Pimax's overlay did this; pi_server doesn't).
     IdleMonitor m_idle;
     double m_nextIdleSample = 0;
     double m_nextIdleConfigRead = 0;
+
+    // The cockpit of the game in front, in tracking space (gamepose.h): the tracking origin until the game
+    // recenters by itself. By process, so another app in front for a moment doesn't lose it.
+    std::map<uint32_t, Pose> m_gamePoses;
+    GameRecenterMath m_gameRecenterMath = GameRecenterMath::Standard;
 
     Pose m_anchor;
     bool m_anchorValid = false;
@@ -449,6 +495,7 @@ private:
 
     // Shortcuts.
     InputWatcher m_inputs;
+    std::string m_capturePlugin;                  // whose row (empty: ours)
     int m_captureRow = -1, m_captureColumn = -1;  // waiting for a key / button for this field
     double m_captureUntil = 0;
     std::wstring m_shortcutNote;

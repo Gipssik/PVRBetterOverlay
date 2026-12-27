@@ -25,6 +25,8 @@ foreach ($f in 'install.cmd', 'uninstall.cmd', 'install.ps1', 'uninstall.ps1', '
 }
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE.txt')
 Copy-Item (Join-Path $root 'README.md') $stage
+# The word lists inside the exe: sources and licenses.
+Copy-Item (Join-Path $root 'data\swipe\README.md') (Join-Path $stage 'WORDLISTS.md')
 
 $zip = Join-Path $dist "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }

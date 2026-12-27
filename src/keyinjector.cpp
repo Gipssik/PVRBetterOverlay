@@ -122,6 +122,25 @@ void KeyInjector::toggleLatch(int key) {
     sync();
 }
 
+void KeyInjector::replaceText(size_t length, std::wstring_view text) {
+    std::vector<INPUT> in;
+    in.reserve((length + text.size()) * 2);
+    for (size_t i = 0; i < length; ++i) {
+        in.push_back(keyInput(VK_BACK, true));
+        in.push_back(keyInput(VK_BACK, false));
+    }
+    for (const wchar_t c : text) {
+        INPUT i{};
+        i.type = INPUT_KEYBOARD;
+        i.ki.wScan = c;
+        i.ki.dwFlags = KEYEVENTF_UNICODE;
+        in.push_back(i);
+        i.ki.dwFlags |= KEYEVENTF_KEYUP;
+        in.push_back(i);
+    }
+    if (!in.empty()) sendInputs(in.data(), static_cast<UINT>(in.size()));
+}
+
 void KeyInjector::setCapture(Sink sink) {
     if (!sink && !m_sink) return;
     releaseAll();
@@ -143,6 +162,10 @@ bool KeyInjector::shiftDown() const {
         if (m_down[i] && (keys[i].vk == VK_LSHIFT || keys[i].vk == VK_RSHIFT)) return true;
     }
     return false;
+}
+
+bool KeyInjector::shortcutDown() const {
+    return vkDown(VK_LCONTROL) || vkDown(VK_RCONTROL) || vkDown(VK_LMENU) || vkDown(VK_RMENU) || vkDown(VK_LWIN);
 }
 
 bool KeyInjector::anyHeld() const { return m_hand[0] >= 0 || m_hand[1] >= 0; }

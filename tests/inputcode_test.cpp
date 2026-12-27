@@ -1,6 +1,7 @@
 #include <cstdio>
 
 #include "inputcode.h"
+#include "settings.h"
 
 using namespace pd;
 
@@ -74,7 +75,30 @@ static void matching() {
     CHECK(key('A', InputCode::kCtrl).sameAs(key('A', InputCode::kCtrl)));
 }
 
+// Plugins' shortcuts survive settings.ini, next to our own; cleared ones leave it.
+static void pluginShortcuts() {
+    wchar_t dir[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, dir);
+    const std::wstring path = std::wstring(dir) + L"pvrbo-settings-test-" + std::to_wstring(GetCurrentProcessId()) + L".ini";
+    pd::Settings s;
+    s.shortcuts[1][0] = key(VK_F12, 0);
+    s.pluginShortcuts["builtin.simracing/game_recenter"][1] = wheel(18, L"Wheel = 5");
+    s.pluginShortcuts["example.map/zoom_alt"][0] = key('Z', InputCode::kCtrl);
+    s.pluginShortcuts["example.map/empty"];
+    s.save(path);
+    pd::Settings t = pd::Settings::load(path);
+    CHECK(t.shortcuts[1][0] == s.shortcuts[1][0]);
+    CHECK(t.pluginShortcuts.size() == 2);
+    CHECK(t.pluginShortcuts["builtin.simracing/game_recenter"] == s.pluginShortcuts["builtin.simracing/game_recenter"]);
+    CHECK(t.pluginShortcuts["example.map/zoom_alt"] == s.pluginShortcuts["example.map/zoom_alt"]);
+    t.pluginShortcuts.clear();
+    t.save(path);
+    CHECK(pd::Settings::load(path).pluginShortcuts.empty());
+    DeleteFileW(path.c_str());
+}
+
 int main() {
+    pluginShortcuts();
     roundTrips();
     rejectsGarbage();
     describes();

@@ -35,6 +35,8 @@
 #define PVRBO_PROTOCOL_VERSION 1
 #define PVRBO_MAGIC 0x57425650u /* "PVBW" little-endian */
 
+#define PVRBO_MAX_SHORTCUTS 6
+
 #define PVRBO_SHOWN 0x1u
 #define PVRBO_EDITING 0x2u
 #define PVRBO_DRIVING 0x4u
@@ -49,7 +51,10 @@ typedef struct PvrboFrameHeader {
     volatile uint32_t frame_seq;  /* written by the plugin: odd while writing, even when a frame is complete */
     volatile uint32_t settings_seq; /* bumped by the overlay each time it rewrites the settings file
                                        (PVRBO_SETTINGS_FILE): read it again when this changes */
-    uint32_t reserved[8];
+    volatile uint32_t shortcut_presses[PVRBO_MAX_SHORTCUTS]; /* bumped by the overlay each time the user presses
+                                       the shortcut at that place in plugin.json's "shortcuts". Every widget's
+                                       header gets it: watch one. Remember the value you start with */
+    uint32_t reserved[2];
 } PvrboFrameHeader;               /* 64 bytes; the pixels follow */
 
 #ifdef __cplusplus

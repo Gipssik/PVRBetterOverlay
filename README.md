@@ -27,7 +27,8 @@ like the original, draws it over games and sends the home button to it.
   for right click. The physical mouse keeps working alongside.
 - **Virtual keyboard**: a full keyboard below the toolbar. Keys can be held with the trigger or latched with
   a stick click, so shortcuts like Ctrl+Shift+Esc work; slide from Shift to a letter for one capital. Key
-  labels follow your Windows input language, and a globe key switches it.
+  labels follow your Windows input language, and a globe key switches it. Optional **swipe typing**: draw
+  through a word's letters with the laser (English and Ukrainian).
 - **Games**: your Pimax library with covers. Games start the same way Pimax's Play button starts them,
   so per-game settings still apply. The gear on a tile sets that game's own render quality, Quad Views,
   Center Rendering, Smart Smoothing and half frame rate.
@@ -56,9 +57,9 @@ like the original, draws it over games and sends the home button to it.
   Downloads, switch them on and off in the headset. See [docs/plugins.md](docs/plugins.md).
 - **Shortcuts**: a keyboard key and an alternative (a key, or a button on a wheel, button box or Xbox-style
   controller) for showing / hiding the overlay, recentering, hands-free mode, hiding the widgets or the
-  pinned windows, passthrough, theater, screenshots and recording. They work over games too: bind your
-  wheel's button to both the game's "Center VR" and Recenter here, and the game, the widgets and the windows
-  line up together. Nothing is bound by default.
+  pinned windows, passthrough, theater, screenshots and recording. They work over games too. Recenter
+  does what holding Home does: the game, SteamVR, the widgets and the windows line up together, so the button
+  doesn't need to be bound to the game's own "Center VR" as well. Nothing is bound by default.
 - **Hands-free mode**: no controllers needed. Look at something and press both of the headset's volume
   buttons to click it; hold them 1 s to show or hide the overlay, 2 s to hold down (drag a slider, move a
   widget or a window, hold the mouse button on a screen). Progress rings in the middle of the view show
@@ -145,7 +146,7 @@ Prefer PowerShell? `install.ps1` / `uninstall.ps1` in an administrator PowerShel
 | Input | Action |
 |---|---|
 | Home (short press) | show / hide the screens (with no game running the environment stays; in a game everything hides) |
-| Home (hold) | recenter the screens in front of you (in a game it only recenters, the overlay stays hidden) |
+| Home (hold) | recenter everything: the game, SteamVR and the screens (in a game the overlay stays hidden) |
 | Point + trigger | move the Windows cursor, left click / drag |
 | B / Y | right click |
 | Stick | scroll (vertical and horizontal) |
@@ -208,6 +209,13 @@ batteries under it (as Pimax Play reports them, while it runs).
     hand;
   - **slide off a modifier** for a one-off: pull the trigger on Shift, move to a letter and let go, and you
     get one capital letter with Shift released afterwards (Ctrl / Alt / Win work the same way);
+  - **swipe typing** (off by default: Settings > Overlay): hold the trigger on a word's first letter, draw through
+    the others and let go on the last. Spaces between words are added for you, Shift gives a capital. The other
+    words it could be show in place of F1 to F12: pick one to replace the word, or press Backspace to delete it
+    whole. The keyboard remembers which word you chose over which. Type a word it doesn't know key by key,
+    then Space, and it offers to add it. It works
+    while the input language is English or Ukrainian. While it's on, a letter types when the trigger is let go
+    (held for half a second, it repeats as usual), so switch it off to hold letter keys in a game;
   - the **globe key** next to Space shows the current input language (ENG, UKR, ...) and switches to the
     next one, like Win+Space;
   - latched keys are let go when the keyboard closes (**Hide** key or the toolbar button) or the overlay
@@ -252,7 +260,7 @@ batteries under it (as Pimax Play reports them, while it runs).
   the game, so the game gets it back when you hide the overlay with Home. Windows that close keep their spot
   and come back when their app opens them again (same exe and window class; the title too, unless it's the
   app's only window; a panel always needs its title, so OBS's chat never takes OBS's main window).
-- **Plugins** lists the plugins (Sim racing, System, imported ones) with a switch each, and **Import**.
+- **Plugins** lists the plugins (Le Mans Ultimate, System, imported ones) with a switch each, and **Import**.
   A plugin's page shows its widgets in place of the screens so you can arrange them: point at one and hold
   the trigger to move it; while holding, the stick changes its size (up / down) and distance (left /
   right). Turn your wrist while holding it to tilt it
@@ -265,11 +273,13 @@ batteries under it (as Pimax Play reports them, while it runs).
   - *Display*: size and distance sliders (theater has its own), curved / flat, environment and its
     background (clouds or your own picture), recenter, room setup, 12 / 24-hour clock.
   - *Overlay*: **hands-free mode**, and **Screens to you**: each time the overlay shows, the screens (with
-    the toolbar) come to where you look. That's not a recenter: widgets and windows stay where they are.
+    the toolbar) come to where you look. That's not a recenter: widgets and windows stay where they are. Also the keyboard's
+    **swipe typing**.
   - *Shortcuts*: each action with a **Keyboard** column and an **Alternative** one (a key, or a wheel, button
     box or gamepad button). Point at a field and press what it should be; the X clears it. Esc cancels. An
     input does one thing: binding it again takes it from the action it was on. A wheel that isn't plugged in
     keeps its shortcuts (shown dimmed) until it's back. The game in front still gets the key or button.
+    Plugins have their own shortcuts, on the Shortcuts tab of a plugin's page.
   - *Headset*: the headset's speaker **volume** and mute, like in Pimax's overlay (the headset's own audio
     device, whichever device is the Windows default); brightness and **local dimming** (on headsets that
     have it, with the trial status).
@@ -526,6 +536,12 @@ layers), from a mipmapped copy so big windows drawn small don't shimmer.
 
 - **Keyboard** keys go out with `SendInput`, with both the virtual key and the scan code (games reading raw
   input look at the scan code). Labels come from `ToUnicodeEx` with the foreground window's keyboard layout.
+- **Swipe typing** compares the laser's path with the line through each word's letters and weighs in how common
+  the word is, also after the word before it (`src/swipedecoder.cpp`). It runs locally on its own thread, with the word lists in `data/swipe`
+  built into the exe. What you type is neither stored nor logged, except the words you add and the pairs of words
+  you corrected: they're in `%LOCALAPPDATA%\PVRBetterOverlay\swipe_words.txt`, which you can edit or delete
+  while the overlay isn't running. Words go out as Unicode characters
+  (`KEYEVENTF_UNICODE`), so games that read raw keys don't see them.
 - **Updates**: `GET api.github.com/repos/Gipssik/PVRBetterOverlay/releases/latest` (WinHTTP). Installing
   downloads the release's `pi_overlay.exe` and `.sha256`, checks the hash and the exe's version resource,
   renames the running exe aside (Windows allows that), moves the new one in and exits; `pi_server` restarts
@@ -554,6 +570,7 @@ layers), from a mipmapped copy so big windows drawn small don't shimmer.
 [GPL-3.0](LICENSE). The racing widgets and Le Mans Ultimate telemetry are ported from
 [TinyPedal](https://github.com/TinyPedal/TinyPedal) (GPL-3.0) and its pyLMUSharedMemory module (MIT). The
 plugin SDK header (`sdk/include/pvrbo_plugin.h`) and the example plugin are public domain, so plugins can
-use any license. The PVR SDK headers in `external/PVR` are a third-party submodule under their own
+use any license. The swipe typing word lists are under CC BY-SA 4.0, see
+[data/swipe/README.md](data/swipe/README.md). The PVR SDK headers in `external/PVR` are a third-party submodule under their own
 terms. "Pimax", "Pimax Play" and "Crystal Light" are trademarks of Pimax; this project only works
 alongside their software and doesn't ship any of it.

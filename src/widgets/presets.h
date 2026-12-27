@@ -17,6 +17,7 @@ namespace pd::widgets {
 
 enum class Anchor {
     World,  // stays where it was put, relative to the recentered pose
+    Game,   // stays in the game's cockpit (gamepose.h), however you recenter; like World while no game is in front
     Head,   // follows the head, like the FPS counter
 };
 
@@ -24,12 +25,17 @@ struct Placement {
     bool enabled = false;
     Anchor anchor = Anchor::World;
     bool placed = false;        // pose set (else the widget's default spot)
-    Pose pose;                  // relative to the recentered pose (World) or the head (Head)
+    Pose pose;                  // relative to the recentered pose (World), the cockpit (Game) or the head (Head)
     float widthM = 0;           // meters; 0 = the widget's default size
     int opacity = 0;            // index into kOpacities
     bool locked = false;        // can't be grabbed while arranging
     std::map<std::string, int> options;  // option key -> chosen index
 };
+
+inline constexpr int kAnchorCount = 3;  // the choices' order in the sheet too
+inline const wchar_t* anchorName(Anchor a) {
+    return a == Anchor::Head ? L"With your head" : a == Anchor::Game ? L"In the game" : L"In place";
+}
 
 inline constexpr float kOpacities[] = {1.0f, 0.85f, 0.7f, 0.5f};
 inline constexpr int kOpacityCount = 4;

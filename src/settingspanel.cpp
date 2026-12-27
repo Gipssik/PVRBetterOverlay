@@ -50,10 +50,11 @@ float contentLeft(SettingsTab tab) {
 }
 
 // Overlay tab rows.
-constexpr float kOvHandsFree = 200, kOvScreens = 520, kOvRepair = 790;
-constexpr D2D1_RECT_F kOvHandsFreeText{470, 250, 1540, 470};
-constexpr D2D1_RECT_F kOvScreensText{470, 570, 1540, 700};
-constexpr D2D1_RECT_F kOvRepairText{470, 840, 1540, 980};
+constexpr float kOvHandsFree = 180, kOvScreens = 440, kOvSwipe = 625, kOvRepair = 810;
+constexpr D2D1_RECT_F kOvHandsFreeText{470, 225, 1540, 390};
+constexpr D2D1_RECT_F kOvScreensText{470, 485, 1540, 570};
+constexpr D2D1_RECT_F kOvSwipeText{470, 670, 1540, 755};
+constexpr D2D1_RECT_F kOvRepairText{470, 855, 1540, 980};
 
 // Recording tab: nine rows, closer together than elsewhere.
 constexpr float kRecRow[] = {178, 270, 362, 454, 546, 638, 730, 822, 914};
@@ -69,7 +70,6 @@ D2D1_RECT_F shortcutField(int row, int column) {
     const float top = kScTop + row * kScPitch;
     return {kScFieldLeft[column], top, kScFieldRight[column], top + kScRowH};
 }
-D2D1_RECT_F shortcutClear(const D2D1_RECT_F& field) { return {field.right - 62, field.top + 6, field.right - 6, field.bottom - 6}; }
 
 // Display tab buttons.
 constexpr D2D1_RECT_F kCurvedRect{470, 400, 730, 460};
@@ -372,6 +372,7 @@ SettingsHit SettingsPanel::hitTest(float u, float v, const State& s) const {
         case SettingsTab::Overlay:
             if (s.handsFreeSupported && inside(rowRect(kOvHandsFree), x, y)) return {SettingsControl::HandsFree};
             if (inside(rowRect(kOvScreens), x, y)) return {SettingsControl::ScreensToView};
+            if (inside(rowRect(kOvSwipe), x, y)) return {SettingsControl::SwipeTyping};
             if (s.autoRepairEnabled && inside(rowRect(kOvRepair), x, y)) return {SettingsControl::AutoRepair};
             break;
         case SettingsTab::Recording: {
@@ -969,14 +970,19 @@ void SettingsPanel::drawOverlayTab(const State& s) {
     drawNote(kOvHandsFreeText,
              L"Press both volume buttons: click where you look.\n"
              L"Hold them 1 s: show or hide the overlay. While it's hidden, a press shows it.\n"
-             L"Hold them 2 s: hold down. Drag a slider, move a widget or a window, or hold the mouse button on a screen.\n"
+             L"Hold them 2 s: hold down, to drag a slider, a widget, a window or the mouse.\n"
              L"The controllers take over again as soon as you use them.",
              s.handsFreeSupported ? kTextDim : kTextOff);
     drawToggle(kOvScreens, SettingsControl::ScreensToView, L"Screens to you", s.screensToView, s,
                L"Each time the overlay shows");
     drawNote(kOvScreensText,
-             L"Not a recenter: only the screens and the toolbar come to where you look. Widgets and windows stay where they "
-             L"are. Recenter (or holding Home) moves everything.",
+             L"Only the screens and the toolbar come to where you look. Widgets and windows stay; Recenter (or holding "
+             L"Home) moves everything.",
+             kTextDim);
+    drawToggle(kOvSwipe, SettingsControl::SwipeTyping, L"Swipe typing", s.swipeTyping, s, L"On the virtual keyboard");
+    drawNote(kOvSwipeText,
+             L"Hold the trigger and draw through a word's letters (English, Ukrainian). A letter then types when you let "
+             L"go: for games, switch it off.",
              kTextDim);
     drawToggle(kOvRepair, SettingsControl::AutoRepair, L"Stay installed", s.autoRepair && s.autoRepairEnabled, s,
                L"After Pimax Play updates", s.autoRepairEnabled);
@@ -1014,18 +1020,8 @@ void SettingsPanel::drawShortcuts(const State& s) {
     brush->SetColor(kTextDim);
     const D2D1_RECT_F header{0, kScHeaderTop, 0, kScHeaderBottom};
     d2d->DrawText(L"Action", 6, m_columnFormat.get(), {kScNameLeft, header.top, kScFieldLeft[0] - 20, header.bottom}, brush);
-    d2d->DrawText(L"Keyboard", 8, m_columnFormat.get(), {kScFieldLeft[0] + 10, header.top, kScFieldRight[0], header.bottom},
-                  brush);
-    {
-        // "Alternative" with what it takes, smaller.
-        winrt::com_ptr<IDWriteTextLayout> layout;
-        const std::wstring text = L"Alternative  key, wheel or gamepad";
-        m_surface.dwrite()->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), m_columnFormat.get(),
-                                             kScFieldRight[1] - kScFieldLeft[1] - 10, header.bottom - header.top, layout.put());
-        layout->SetFontSize(24, {12, static_cast<UINT32>(text.size()) - 12});
-        layout->SetFontWeight(DWRITE_FONT_WEIGHT_NORMAL, {12, static_cast<UINT32>(text.size()) - 12});
-        d2d->DrawTextLayout({kScFieldLeft[1] + 10, header.top}, layout.get(), brush);
-    }
+    drawShortcutHeader(m_surface, {kScFieldLeft[0] + 10, header.top, kScFieldRight[0], header.bottom},
+                       {kScFieldLeft[1] + 10, header.top, kScFieldRight[1], header.bottom}, m_columnFormat.get());
 
     for (int row = 0; row < static_cast<int>(s.shortcuts.size()); ++row) {
         const auto& r = s.shortcuts[row];
@@ -1034,43 +1030,11 @@ void SettingsPanel::drawShortcuts(const State& s) {
         d2d->DrawText(r.name.c_str(), static_cast<UINT32>(r.name.size()), m_listFormat.get(),
                       {kScNameLeft, first.top, kScFieldLeft[0] - 20, first.bottom}, brush);
         for (int column = 0; column < 2; ++column) {
-            const D2D1_RECT_F field = shortcutField(row, column);
-            const int index = row * 2 + column;
-            const bool capturing = s.captureRow == row && s.captureColumn == column;
-            const bool set = !r.keys[column].empty();
-            const bool hover = s.hover.control == SettingsControl::ShortcutField && s.hover.index == index;
-            const bool pressed = s.pressed.control == SettingsControl::ShortcutField && s.pressed.index == index;
-            D2D1_COLOR_F fill{1, 1, 1, hover ? 0.13f : 0.06f};
-            if (capturing) fill = {kAccent.r, kAccent.g, kAccent.b, 0.22f};
-            if (pressed) fill = {kAccent.r, kAccent.g, kAccent.b, 0.45f};
-            brush->SetColor(fill);
-            d2d->FillRoundedRectangle({field, 16, 16}, brush);
-            if (capturing) {
-                brush->SetColor(kAccent);
-                d2d->DrawRoundedRectangle({{field.left + 1.5f, field.top + 1.5f, field.right - 1.5f, field.bottom - 1.5f}, 15, 15},
-                                          brush, 3);
-            }
-            const D2D1_RECT_F text{field.left + 22, field.top, field.right - (set && !capturing ? 70 : 18), field.bottom};
-            if (capturing) {
-                const wchar_t* prompt = column == 0 ? L"Press a key…" : L"Press a key or button…";
-                brush->SetColor(kHighlight);
-                d2d->DrawText(prompt, static_cast<UINT32>(wcslen(prompt)), m_listFormat.get(), text, brush);
-            } else if (set) {
-                brush->SetColor(r.missing[column] ? kTextDim : kText);
-                d2d->DrawText(r.keys[column].c_str(), static_cast<UINT32>(r.keys[column].size()), m_listFormat.get(), text, brush);
-                const D2D1_RECT_F x = shortcutClear(field);
-                const bool xHover = s.hover.control == SettingsControl::ShortcutClear && s.hover.index == index;
-                const bool xPressed = s.pressed.control == SettingsControl::ShortcutClear && s.pressed.index == index;
-                if (xHover || xPressed) {
-                    brush->SetColor(xPressed ? D2D1_COLOR_F{kError.r, kError.g, kError.b, 0.45f} : D2D1_COLOR_F{1, 1, 1, 0.14f});
-                    d2d->FillRoundedRectangle({x, 12, 12}, brush);
-                }
-                brush->SetColor(xHover || xPressed ? kText : kTextDim);
-                d2d->DrawText(L"\uE711", 1, m_smallIconFormat.get(), x, brush);  // Cancel (X)
-            } else {
-                brush->SetColor(kTextOff);
-                d2d->DrawText(L"Not set", 7, m_listFormat.get(), text, brush);
-            }
+            const SettingsHit field{SettingsControl::ShortcutField, row * 2 + column}, clear{SettingsControl::ShortcutClear, row * 2 + column};
+            drawShortcutField(m_surface, shortcutField(row, column), r, column,
+                              {s.captureRow == row && s.captureColumn == column, s.hover == field, s.pressed == field,
+                               s.hover == clear, s.pressed == clear},
+                              m_listFormat.get(), m_smallIconFormat.get());
         }
     }
     drawNote(kScNote, s.shortcutNote, s.shortcutNoteWarn ? kWarn : kTextDim);
@@ -1159,6 +1123,8 @@ void SettingsPanel::drawTips(const State& s) {
                               L"Shift, then press Esc for Ctrl+Shift+Esc."
                             : L"Click the stick on a key to latch it down; click it again to let go. Latch Ctrl and Shift, "
                               L"then press Esc for Ctrl+Shift+Esc.",
+          L"Swipe typing (Overlay tab): hold the trigger and draw through a word's letters. Spaces are added for you.",
+          L"Wrong word? Pick another in the top row, or Backspace deletes it whole. The keyboard learns from both.",
           L"The globe key switches to the next input language (like Win+Space).",
           L"Latched keys let go when the keyboard closes or the overlay hides."}},
         {L"Without controllers",
@@ -1176,7 +1142,7 @@ void SettingsPanel::drawTips(const State& s) {
           L"Moving the physical mouse takes the cursor; turning the controller or clicking takes it back.",
           L"While an administrator window is in front, Windows keeps the cursor and keys from the overlay. "
           L"Click another window with the mouse."}},
-        {L"Home button", {L"Press: show / hide the overlay. Hold: recenter the screens in front of you."}},
+        {L"Home button", {L"Press: show / hide the overlay. Hold: recenter the screens, the game and SteamVR."}},
         {L"Pimax settings",
          {L"Quality holds the Pimax EVO profile: switch, save, revert or make a new one right here.",
           L"The gear on a game in Games sets that game's own render quality, Quad Views and more."}},
