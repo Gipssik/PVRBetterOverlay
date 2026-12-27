@@ -165,8 +165,9 @@ to it (the laser dims); the controller takes over again when you turn it more th
 Clicks forgive a moving hand: a click lands where the laser pointed before the trigger pull turned the
 controller, and the cursor holds still while the trigger is down until the hand turns past ~1.5° (~5° in the
 first quarter second, so a quick tap is always a click). Past that it's a drag from where you pressed, dropped
-where the laser pointed before you let go. A second click within the double-click time and ~1.5° of the first
-lands on the same spot. The overlay's own buttons use the same aim from before the pull and the release.
+where the laser pointed before you let go. A second click right after the first (0.35 s) and within ~0.8° of it
+lands on the same spot, so double clicks work; a slower one only if the laser hardly moved (~0.2°), so you can
+correct a near miss at once. The overlay's own buttons use the same aim from before the pull and the release.
 The screens come back automatically when a game exits.
 
 In hands-free mode a dot shows where you look while the controllers lie still (for 5 s, or right away once the
