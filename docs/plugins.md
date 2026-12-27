@@ -26,6 +26,9 @@ the plugin's page. The screens step aside and that plugin's widgets appear, so y
 A plugin's page has these tabs:
 
 - **Widgets**: a preview of each widget, with a switch. Tap a preview to set the widget up:
+  - *Theme* (Le Mans Ultimate and System): the cards at the top show this widget in each theme. **As global**
+    follows the plugin's theme from the Look tab; any other card gives the widget that theme for good, whatever
+    the plugin's is. The background (panel or transparent) stays the plugin's.
   - *Stays*: **in place** (the default), **in the game** or **with your head**. An in-place widget stays where you put it
     (in a cockpit, by your desk...) relative to the center: where you looked when you last held **Home** (or
     put the headset on). Hold Home to recenter, and the widgets come back in front with it. A head widget follows your view
@@ -344,11 +347,13 @@ A preset file:
       "position": [0.0, -0.06, -0.85], "orientation": [0, 0, 0, 1], "width": 0.26,
       "opacity": 1, "locked": false, "options": { "scale": 1 }
     },
-    "radar": { "enabled": true, "anchor": "head", "opacity": 0.85, "locked": false, "options": {} }
+    "radar": { "enabled": true, "anchor": "head", "opacity": 0.85, "locked": false, "style": "large", "options": {} }
   },
   "settings": {}
 }
 ```
+
+A widget's own `style` is there only if it doesn't follow the preset's.
 
 `position` (meters) and `orientation` (quaternion x, y, z, w) are relative to the recentered pose for
 `"world"` widgets (`"positions": "recentered"`), to the cockpit for `"game"` ones and to the head for `"head"` ones (+x right, +y up, -z

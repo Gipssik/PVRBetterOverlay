@@ -30,12 +30,13 @@ const wchar_t* styleKey(Style s) {
         default: return L"standard";
     }
 }
-Style styleFromKey(const std::wstring& k) {
-    if (k == L"detailed") return Style::Detailed;
-    if (k == L"large") return Style::Large;
-    if (k == L"minimal") return Style::Minimal;
-    return Style::Standard;
+std::optional<Style> knownStyle(const std::wstring& k) {
+    for (int i = 0; i < kStyleCount; ++i) {
+        if (k == styleKey(static_cast<Style>(i))) return static_cast<Style>(i);
+    }
+    return std::nullopt;
 }
+Style styleFromKey(const std::wstring& k) { return knownStyle(k).value_or(Style::Standard); }
 // The looks from before the themes went by density, onto the theme that kept their look.
 Style styleFromLegacyKey(const std::wstring& k, bool& transparent) {
     transparent = k == L"float";
@@ -156,6 +157,7 @@ std::string presetToJson(const Preset& p) {
         if (w.widthM > 0) j.SetNamedValue(L"width", JsonValue::CreateNumberValue(w.widthM));
         j.SetNamedValue(L"opacity", JsonValue::CreateNumberValue(kOpacities[std::clamp(w.opacity, 0, kOpacityCount - 1)]));
         j.SetNamedValue(L"locked", JsonValue::CreateBooleanValue(w.locked));
+        if (w.style) j.SetNamedValue(L"style", JsonValue::CreateStringValue(styleKey(*w.style)));
         JsonObject options;
         for (const auto& [k, v] : w.options) options.SetNamedValue(winrt::to_hstring(k), JsonValue::CreateNumberValue(v));
         j.SetNamedValue(L"options", options);
@@ -211,6 +213,7 @@ bool presetFromJson(const std::string& json, Preset& p) {
                 if (std::fabs(opacity - kOpacities[i]) < std::fabs(opacity - kOpacities[w.opacity])) w.opacity = i;
             }
             w.locked = boolean(j, L"locked", false);
+            w.style = knownStyle(str(j, L"style"));
             if (j.HasKey(L"options") && j.GetNamedValue(L"options").ValueType() == JsonValueType::Object) {
                 for (const auto& opt : j.GetNamedObject(L"options")) {
                     if (opt.Value().ValueType() == JsonValueType::Number) {

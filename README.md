@@ -51,7 +51,8 @@ like the original, draws it over games and sends the home button to it.
   [TinyPedal](https://github.com/TinyPedal/TinyPedal). Grab them with the laser to place them in the cockpit
   or pin them to your view, resize them by a corner; presets that switch with the game.
 - **Themes for the widgets**: Standard, Detailed (everything, compact), Large (the key numbers, big) and
-  Minimal (just the numbers), each with a panel or transparent.
+  Minimal (just the numbers), each with a panel or transparent. One for all of a plugin's widgets, or a different
+  one for any of them.
 - **Plugins**: the widgets come in plugins, each with its own page (widgets, look, presets, settings).
   Other programs can add plugins (any language; they draw into shared memory). Import them from
   Downloads, switch them on and off in the headset. See [docs/plugins.md](docs/plugins.md).

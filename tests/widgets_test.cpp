@@ -49,6 +49,7 @@ static void testPresetRoundTrip() {
     d.opacity = 2;
     d.locked = true;
     d.options["scale"] = 2;
+    d.style = Style::Detailed;  // its own theme
     p.widgets["example.clock/clock"].enabled = false;
 
     Preset q;
@@ -66,6 +67,8 @@ static void testPresetRoundTrip() {
     CHECK(approx(e.widthM, 0.31f));
     CHECK(e.opacity == 2);
     CHECK(e.options.at("scale") == 2);
+    CHECK(e.style == Style::Detailed && q.styleOf(e) == Style::Detailed);
+    CHECK(!q.widgets["example.clock/clock"].style && q.styleOf(q.widgets["example.clock/clock"]) == Style::Large);
     CHECK(!q.widgets["example.clock/clock"].enabled);
     CHECK(!q.widgets["example.clock/clock"].placed);
 }
@@ -77,8 +80,9 @@ static void testPresetBadInput() {
     CHECK(!presetFromJson("[1, 2]", p));
     // Wrong types and nonsense values fall back to defaults instead of failing.
     CHECK(presetFromJson(R"({"name": 5, "style": "neon", "widgets": {"a/b": {"enabled": "yes", "position": [1, 2],
-        "orientation": [0, 0, 0, 0], "opacity": 0.6, "width": 99}, "c/d": 3}})",
+        "orientation": [0, 0, 0, 0], "opacity": 0.6, "style": "neon", "width": 99}, "c/d": 3}})",
                          p));
+    CHECK(!p.widgets["a/b"].style);  // an unknown theme: as the preset
     CHECK(p.name.empty());
     CHECK(p.style == Style::Standard && !p.transparent);
     // Looks from before the themes went by density map onto the theme that kept their look.

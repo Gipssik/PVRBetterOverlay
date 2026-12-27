@@ -3,7 +3,7 @@
 // The "Plugins" sheet above the toolbar: the plugins as cards (on / off, open), and a plugin's own page with
 // the tabs it has:
 //   Widgets   its widgets as cards with a picture each, on / off; a widget's page has its anchor, opacity,
-//             lock and options
+//             lock and options, and a theme of its own if it shouldn't follow the plugin's
 //   Look      the theme (pictured with one of its widgets), panel or transparent, gaze dimming
 //   Presets   the game the preset is for, switching / new / delete (each plugin has its own presets)
 //   Settings  the plugin's own settings, if it declares any
@@ -40,6 +40,7 @@ enum class WidgetsControl {
     Opacity,       // index = choice
     Locked,
     Option,        // index = option * 16 + choice
+    WidgetStyle,   // index = 0 the plugin's theme, 1.. a theme of its own
     ResetPlace,
     Style,         // index = theme
     Background,    // index = 0 panel, 1 transparent
@@ -121,6 +122,8 @@ public:
         int anchor = 0, opacity = 0;
         bool locked = false;
         std::vector<Option> options;
+        std::vector<ThemeCard> widgetThemes;  // "As global" and the themes, pictured with it (empty: it draws itself)
+        int widgetStyle = 0;
         // Look
         std::vector<ThemeCard> themes;
         int style = 0;
@@ -188,6 +191,8 @@ private:
     void drawWidgets(const State& s);
     void drawWidget(const State& s);
     void drawLook(const State& s);
+    void drawThemeCard(const D2D1_RECT_F& c, const ThemeCard& t, bool selected, WidgetsControl control, int index, float picH,
+                       const State& s);
     void drawPresets(const State& s);
     void drawSettings(const State& s);
     void drawShortcuts(const State& s);
