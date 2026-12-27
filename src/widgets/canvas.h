@@ -127,6 +127,8 @@ public:
     void bar(const D2D1_RECT_F& r, float fraction, const Rgba& color, bool vertical = false, float radius = 3);
     void line(D2D1_POINT_2F a, D2D1_POINT_2F b, const Rgba& color, float width);
     void polyline(const std::vector<D2D1_POINT_2F>& points, const Rgba& color, float width);
+    // A filled shape.
+    void polygon(const std::vector<D2D1_POINT_2F>& points, const Rgba& color);
     void circle(D2D1_POINT_2F c, float radius, const Rgba& color);
     void ring(D2D1_POINT_2F c, float radius, const Rgba& color, float width);
     // A rounded rectangle centered at `c`, rotated by `degrees` (radar cars).

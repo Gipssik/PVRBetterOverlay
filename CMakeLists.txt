@@ -11,7 +11,7 @@ set(PD_COMMON_OPTS /W4 /permissive- /EHsc /utf-8 /Zc:__cplusplus /external:W0)
 
 # Pure math/layout code, no Windows or PVR dependencies, so it can be unit tested.
 add_library(overlay_core STATIC src/layout.cpp src/idle.cpp src/updatecore.cpp src/keyboardlayout.cpp src/pimaxconfig.cpp
-    src/fpsmeter.cpp src/controllers.cpp src/windowmatch.cpp src/sim/lmuconvert.cpp src/sim/simcalc.cpp src/sim/trackers.cpp src/sim/simdemo.cpp
+    src/fpsmeter.cpp src/controllers.cpp src/windowmatch.cpp src/sim/lmuconvert.cpp src/sim/simcalc.cpp src/sim/damage.cpp src/sim/trackers.cpp src/sim/simdemo.cpp
     src/system/pimaxplay.cpp src/system/sysdemo.cpp src/system/cpusensors.cpp src/handsfree.cpp
     src/capturesettings.cpp src/swipedecoder.cpp src/swipegesture.cpp src/swipelearning.cpp)
 target_include_directories(overlay_core PUBLIC src)
