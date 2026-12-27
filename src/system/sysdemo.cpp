@@ -37,6 +37,11 @@ void makeDemo(double now, Snapshot& out) {
 
     out.cpu.name = L"AMD Ryzen 7 9800X3D 8-Core Processor";
     out.cpu.clockMhz = 5200;
+    out.cpu.tempC = 71;
+    out.cpu.powerW = 94;
+    out.power.totalW = out.cpu.powerW + out.gpu.powerW;
+    out.power.peakW = 431;
+    out.power.usedWh = 297;
     for (int i = 0; i < 16; ++i) {
         out.cpu.cores.push_back(static_cast<float>(i == 2 ? 92 : i == 5 ? 71 : 18 + (i * 37) % 40));
     }

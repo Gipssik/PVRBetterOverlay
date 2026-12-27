@@ -1,5 +1,6 @@
 #include "system/systemsource.h"
 
+#include <algorithm>
 #include <cmath>
 #include <ctime>
 
@@ -14,6 +15,8 @@ void SystemSource::setHardwareActive(bool on) {
         m_snapshot.gpu = {};
         m_snapshot.cpu = {};
         m_snapshot.memory = {};
+        m_snapshot.power.totalW = -1;  // what was used so far still counts
+        m_powerAt = {};
         m_dirty = true;
     }
 }
@@ -56,6 +59,7 @@ void SystemSource::setSession(double headsetSeconds, double gameSeconds) {
     SessionStats& s = m_snapshot.session;
     // Widgets show whole seconds: only those count as a change.
     if (std::floor(s.headsetSeconds) == std::floor(headsetSeconds) && std::floor(s.gameSeconds) == std::floor(gameSeconds)) return;
+    if (headsetSeconds < s.headsetSeconds) m_snapshot.power = {};  // put on again: a new session
     s.headsetSeconds = headsetSeconds;
     s.gameSeconds = gameSeconds;
     m_dirty = true;
@@ -69,6 +73,16 @@ void SystemSource::update() {
             m_snapshot.gpu = r.gpu;
             m_snapshot.cpu = r.cpu;
             m_snapshot.memory = r.memory;
+            PowerStats& p = m_snapshot.power;
+            const float cpuW = r.cpu.powerW, gpuW = r.gpu.powerW;
+            p.totalW = cpuW < 0 && gpuW < 0 ? -1 : std::max(cpuW, 0.0f) + std::max(gpuW, 0.0f);
+            p.peakW = std::max(p.peakW, p.totalW);
+            const auto at = std::chrono::steady_clock::now();
+            if (p.totalW >= 0 && m_powerAt != std::chrono::steady_clock::time_point{}) {
+                const double seconds = std::chrono::duration<double>(at - m_powerAt).count();
+                p.usedWh += p.totalW * std::min(seconds, 5.0) / 3600;  // a gap (sleep) isn't consumption
+            }
+            m_powerAt = at;
             m_dirty = true;
         }
     }

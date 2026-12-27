@@ -3,6 +3,7 @@
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <psapi.h>
+#include <winhttp.h>
 
 #include <algorithm>
 #include <chrono>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "log.h"
+#include "system/cpusensors.h"
 
 namespace pd::sys {
 
@@ -139,6 +141,8 @@ public:
         if (PdhAddEnglishCounterW(m_query, L"\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &m_vram) != ERROR_SUCCESS) {
             m_vram = nullptr;
         }
+        // The processor's own energy counters (RAPL), which Windows 11 publishes for everyone.
+        if (PdhAddEnglishCounterW(m_query, L"\\Energy Meter(*)\\Power", 0, &m_energy) != ERROR_SUCCESS) m_energy = nullptr;
         PdhCollectQueryData(m_query);  // rates need two collections
         return true;
     }
@@ -166,6 +170,13 @@ public:
                 cpu.clockMhz = static_cast<int>(value.doubleValue * baseMhz / 100.0 + 0.5);
             }
         }
+        // One instance per package, "RAPL_Package0_PKG" (others are parts of it: cores, graphics), in milliwatts.
+        double milliwatts = 0;
+        forEach(m_energy, [&](const wchar_t* name, double v) {
+            const size_t n = wcslen(name);
+            if (n > 8 && _wcsnicmp(name, L"RAPL", 4) == 0 && _wcsicmp(name + n - 4, L"_PKG") == 0) milliwatts += v;
+        });
+        if (milliwatts > 100 && milliwatts < 2e6) cpu.powerW = static_cast<float>(milliwatts / 1000);
         wchar_t prefix[64];
         swprintf(prefix, 64, L"luid_0x%08X_0x%08X", static_cast<unsigned>(luid.HighPart), static_cast<unsigned>(luid.LowPart));
         double bytes = 0;
@@ -200,9 +211,103 @@ private:
     }
 
     PDH_HQUERY m_query = nullptr;
-    PDH_HCOUNTER m_cores = nullptr, m_performance = nullptr, m_vram = nullptr;
+    PDH_HCOUNTER m_cores = nullptr, m_performance = nullptr, m_vram = nullptr, m_energy = nullptr;
     std::vector<uint8_t> m_buffer;
 };
+
+// ---- Monitoring programs ---------------------------------------------------------------------------------
+
+// Copies another program's shared memory; empty if it isn't there.
+std::vector<uint8_t> copyMapping(const wchar_t* name) {
+    std::vector<uint8_t> out;
+    HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+    if (!mapping) mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, (std::wstring(L"Global\\") + name).c_str());
+    if (!mapping) return out;
+    if (const void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0)) {
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQuery(view, &info, sizeof info)) {
+            const auto* bytes = static_cast<const uint8_t*>(view);
+            out.assign(bytes, bytes + std::min<SIZE_T>(info.RegionSize, 4 * 1024 * 1024));
+        }
+        UnmapViewOfFile(view);
+    }
+    CloseHandle(mapping);
+    return out;
+}
+
+// Libre Hardware Monitor's web server on this PC.
+class LibreHardwareMonitor {
+public:
+    ~LibreHardwareMonitor() {
+        if (m_connection) WinHttpCloseHandle(m_connection);
+        if (m_session) WinHttpCloseHandle(m_session);
+    }
+
+    CpuSensors read() {
+        // Not there: look again now and then. (Windows takes a while to refuse a connection, hence the short timeouts.)
+        const auto now = std::chrono::steady_clock::now();
+        if (now < m_next) return {};
+        const std::string json = get();
+        if (json.empty()) m_next = now + std::chrono::seconds(20);
+        return parseLibreHardwareMonitor(json);
+    }
+
+private:
+    std::string get() {
+        if (!m_session) {
+            m_session = WinHttpOpen(L"PVRBetterOverlay", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (!m_session) return {};
+            WinHttpSetTimeouts(m_session, 300, 300, 500, 500);
+            m_connection = WinHttpConnect(m_session, L"127.0.0.1", static_cast<INTERNET_PORT>(kLibreHardwareMonitorPort), 0);
+        }
+        if (!m_connection) return {};
+        HINTERNET request = WinHttpOpenRequest(m_connection, L"GET", L"/data.json", nullptr, WINHTTP_NO_REFERER,
+                                               WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+        if (!request) return {};
+        std::string body;
+        DWORD status = 0, size = sizeof status;
+        if (WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(request, nullptr) &&
+            WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status,
+                                &size, WINHTTP_NO_HEADER_INDEX) &&
+            status == 200) {
+            for (DWORD available = 0; WinHttpQueryDataAvailable(request, &available) && available > 0;) {
+                const size_t at = body.size();
+                if (at + available > 8 * 1024 * 1024) break;
+                body.resize(at + available);
+                DWORD read = 0;
+                const bool ok = WinHttpReadData(request, body.data() + at, available, &read) != 0;
+                body.resize(at + (ok ? read : 0));
+                if (!ok || read == 0) break;
+            }
+        }
+        WinHttpCloseHandle(request);
+        return body;
+    }
+
+    HINTERNET m_session = nullptr, m_connection = nullptr;
+    std::chrono::steady_clock::time_point m_next{};
+};
+
+// Fills in what Windows itself doesn't tell. Returns where the temperature came from.
+const char* readCpuSensors(CpuStats& cpu, LibreHardwareMonitor& libre) {
+    const char* source = "none";
+    const auto take = [&](const CpuSensors& s, const char* name) {
+        if (cpu.tempC < 0 && s.tempC >= 0) {
+            cpu.tempC = s.tempC;
+            source = name;
+        }
+        if (cpu.powerW < 0) cpu.powerW = s.powerW;
+    };
+    const auto mapped = [](const wchar_t* name, CpuSensors (*parse)(const void*, size_t)) {
+        const auto bytes = copyMapping(name);
+        return parse(bytes.data(), bytes.size());
+    };
+    take(mapped(kAfterburnerMapping, parseAfterburner), "MSI Afterburner");
+    if (cpu.tempC < 0 || cpu.powerW < 0) take(mapped(kCoreTempMapping, parseCoreTemp), "Core Temp");
+    if (cpu.tempC < 0) take(libre.read(), "Libre Hardware Monitor");
+    return source;
+}
 
 std::wstring registryString(const wchar_t* key, const wchar_t* value) {
     wchar_t buf[256] = {};
@@ -284,6 +389,9 @@ void HardwareMonitor::run() {
     if (vendor != 0x10DE || !nvml->open(adapterName)) nvml.reset();
     LOG("system: hardware sampling on (counters %d, NVML %d, GPU %ls)", countersOk, nvml != nullptr, adapterName.c_str());
 
+    LibreHardwareMonitor libre;
+    std::string cpuSource;
+
     for (;;) {
         uint32_t gamePid;
         std::wstring gameName;
@@ -301,6 +409,13 @@ void HardwareMonitor::run() {
         r.gpu.name = adapterName;
         float pdhVram = -1;
         counters.sample(r.cpu, pdhVram, baseMhz, luid);
+        const bool windowsPower = r.cpu.powerW >= 0;
+        const std::string source = std::string("temperature from ") + readCpuSensors(r.cpu, libre) + ", power from " +
+                                   (windowsPower ? "Windows" : r.cpu.powerW >= 0 ? "a monitoring program" : "none");
+        if (source != cpuSource) {
+            cpuSource = source;
+            LOG("system: CPU %s", source.c_str());
+        }
 
         MEMORYSTATUSEX ms{sizeof ms};
         if (GlobalMemoryStatusEx(&ms)) {

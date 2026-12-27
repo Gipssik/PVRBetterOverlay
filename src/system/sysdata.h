@@ -38,6 +38,16 @@ struct CpuStats {
     float load = -1;          // percent, all cores
     std::vector<float> cores; // percent per logical processor
     int clockMhz = -1;        // effective clock (what Task Manager shows as speed)
+    float tempC = -1;         // only with a monitoring program running (cpusensors.h)
+    float powerW = -1;        // the whole package
+};
+
+// What the CPU and the graphics card draw together. The rest of the PC (board, drives, fans, the power supply's
+// own losses) can't be measured from software.
+struct PowerStats {
+    float totalW = -1;        // of those that are known
+    float peakW = -1;
+    double usedWh = 0;        // energy since the headset was put on, while a widget needed the readings
 };
 
 struct MemoryStats {
@@ -69,6 +79,7 @@ struct Snapshot {
     VrStats vr;
     GpuStats gpu;
     CpuStats cpu;
+    PowerStats power;
     MemoryStats memory;
     HeadsetStats headset;
     SessionStats session;

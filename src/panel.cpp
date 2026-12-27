@@ -145,8 +145,15 @@ void Panel::drawStatus(const State& s) {
     auto* brush = m_surface.brush();
     const bool batteries = s.battery[0] >= 0 || s.battery[1] >= 0;
     brush->SetColor(kText);
-    d2d->DrawText(s.clock.c_str(), static_cast<UINT32>(s.clock.size()), m_clockFormat.get(), batteries ? kClockRectHigh : kClockRect,
-                  brush);
+    const D2D1_RECT_F& at = batteries ? kClockRectHigh : kClockRect;
+    const std::wstring text = s.clockSuffix.empty() ? s.clock : s.clock + L" " + s.clockSuffix;
+    winrt::com_ptr<IDWriteTextLayout> layout;
+    if (SUCCEEDED(m_surface.dwrite()->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), m_clockFormat.get(),
+                                                       at.right - at.left, at.bottom - at.top, layout.put()))) {
+        // AM / PM smaller, so the time itself stays as big as it is with 24 hours.
+        layout->SetFontSize(38, {static_cast<UINT32>(s.clock.size()), static_cast<UINT32>(text.size() - s.clock.size())});
+        d2d->DrawTextLayout({at.left, at.top}, layout.get(), brush);
+    }
     if (!batteries) return;
     // Right-aligned under the clock: [left] [right], each a small battery and "L 80%".
     float right = kClockRect.right;

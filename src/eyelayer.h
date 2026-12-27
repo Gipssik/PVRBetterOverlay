@@ -55,6 +55,8 @@ struct EnvironmentParams {
     Pose anchor;        // where the screens are centered; the scenery is laid out around their heading
     float timeS = 0;    // drives the slow cloud drift
     float brightness = 1.0f;  // theater mode dims the scenery
+    ID3D11ShaderResourceView* picture = nullptr;  // the user's own picture instead of the scenery
+    int pictureWidth = 0, pictureHeight = 0;
 };
 
 // Constant buffer of the environment shader (shaders::kEnvironment).
@@ -66,6 +68,7 @@ struct EnvConstants {
     float tans[4];
     float anchor[4];
     float viewport[4];
+    float picture[4];  // kPicture only
 };
 static_assert(sizeof(EnvConstants) % 16 == 0);
 
@@ -151,6 +154,8 @@ private:
     // Environment pipeline
     winrt::com_ptr<ID3D11VertexShader> m_envVs;
     winrt::com_ptr<ID3D11PixelShader> m_envPs;
+    winrt::com_ptr<ID3D11PixelShader> m_picturePs;  // null if it doesn't compile: the scenery shows instead
+    winrt::com_ptr<ID3D11SamplerState> m_panoramaSampler, m_pictureSampler;
     winrt::com_ptr<ID3D11Buffer> m_envConstants;
 
     winrt::com_ptr<ID3D11RasterizerState> m_raster;
