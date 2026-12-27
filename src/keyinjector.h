@@ -13,6 +13,10 @@
 
 namespace pd {
 
+// Marks the virtual keyboard's key events (dwExtraInfo, "PVBO"), so the shortcuts can tell them from keys other
+// programs send, e.g. a Stream Deck.
+inline constexpr uint32_t kVirtualKeyboardTag = 0x5056424F;
+
 class KeyInjector {
 public:
     KeyInjector();
