@@ -31,9 +31,11 @@ constexpr D2D1_RECT_F kHintRect{60, 930, 1540, 990};
 
 // A widget's page.
 constexpr D2D1_RECT_F kDescRect{60, 140, 1540, 200};
-constexpr float kWAnchor = 260, kWOpacity = 370, kWLocked = 480, kWOption0 = 590, kWOptionPitch = 110;
-constexpr D2D1_RECT_F kResetRect{60, 885, 520, 975};
-constexpr D2D1_RECT_F kResetNote{550, 885, 1540, 975};
+constexpr float kWFirst = 260, kWPitch = 110;
+constexpr float kWReset = 885, kWResetH = 90;
+// With theme cards on top the rows start lower and sit closer; what doesn't fit scrolls.
+constexpr float kWTop = 134, kWtTop = 200, kWtH = 246, kWtGap = 16, kWtPicH = 140;
+constexpr float kWThemedFirst = 506, kWThemedPitch = 98;
 
 // Look.
 constexpr float kThTop = kContent, kThH = 330, kThGap = 20;
@@ -132,6 +134,22 @@ D2D1_RECT_F themeCard(int i) {
     return {left, kThTop, left + w, kThTop + kThH};
 }
 
+// A widget's page: its rows (stays, opacity, locked, then the options), the reset button and the theme cards.
+size_t optionRows(const WidgetsPanel::State& s) { return std::min<size_t>(s.options.size(), 3); }
+float widgetRow(size_t i, const WidgetsPanel::State& s) {
+    return (s.widgetThemes.empty() ? kWFirst + i * kWPitch : kWThemedFirst + i * kWThemedPitch) - s.scroll;
+}
+float resetTop(const WidgetsPanel::State& s) {
+    const float below = widgetRow(2 + optionRows(s), s) + s.scroll + 62;
+    return (s.widgetThemes.empty() ? kWReset : std::max(kWReset - 21, below)) - s.scroll;
+}
+D2D1_RECT_F resetRect(const WidgetsPanel::State& s) { return {60, resetTop(s), 520, resetTop(s) + kWResetH}; }
+D2D1_RECT_F widgetThemeCard(int i, const WidgetsPanel::State& s) {
+    const int n = static_cast<int>(s.widgetThemes.size());
+    const float w = (1520 - (n - 1) * kWtGap) / n, left = 40 + i * (w + kWtGap), top = kWtTop - s.scroll;
+    return {left, top, left + w, top + kWtH};
+}
+
 D2D1_RECT_F shortcutField(int row, int column, float scroll) {
     const float top = kScTop + row * kScPitch - scroll;
     return {kScLeft[column], top, kScRight[column], top + kScRowH};
@@ -208,6 +226,7 @@ float WidgetsPanel::maxScroll(const State& s) {
             if (s.tab == WidgetsTab::Settings) return over(kSFirst - kContent + s.settings.size() * kSPitch - kSPitch / 2, kContent, 990);
             if (s.tab == WidgetsTab::Shortcuts) return over(s.shortcuts.size() * kScPitch, kScTop, kScBottom);
             return 0;
+        case WidgetsView::Widget: return std::max(0.0f, resetTop(s) + s.scroll + kWResetH + 25 - kHeight);
         default: return 0;
     }
 }
@@ -308,17 +327,21 @@ WidgetsHit WidgetsPanel::hitTest(float u, float v, const State& s) const {
             break;
         }
         case WidgetsView::Widget: {
-            if (auto h = choice(kWAnchor, 3, WidgetsControl::Anchor); h.control != WidgetsControl::None) return h;
-            if (auto h = choice(kWOpacity, 4, WidgetsControl::Opacity); h.control != WidgetsControl::None) return h;
-            if (inside(rowRect(kWLocked), x, y)) return {WidgetsControl::Locked};
-            for (size_t k = 0; k < s.options.size() && k < 3; ++k) {
-                const float row = kWOption0 + k * kWOptionPitch;
+            if (y < kWTop) break;
+            for (int i = 0; i < static_cast<int>(s.widgetThemes.size()); ++i) {
+                if (inside(widgetThemeCard(i, s), x, y)) return {WidgetsControl::WidgetStyle, i};
+            }
+            if (auto h = choice(widgetRow(0, s), 3, WidgetsControl::Anchor); h.control != WidgetsControl::None) return h;
+            if (auto h = choice(widgetRow(1, s), 4, WidgetsControl::Opacity); h.control != WidgetsControl::None) return h;
+            if (inside(rowRect(widgetRow(2, s)), x, y)) return {WidgetsControl::Locked};
+            for (size_t k = 0; k < optionRows(s); ++k) {
+                const float row = widgetRow(3 + k, s);
                 if (auto h = choice(row, s.options[k].choices.size(), WidgetsControl::Option, static_cast<int>(k) * 16);
                     h.control != WidgetsControl::None) {
                     return h;
                 }
             }
-            if (inside(kResetRect, x, y)) return {WidgetsControl::ResetPlace};
+            if (inside(resetRect(s), x, y)) return {WidgetsControl::ResetPlace};
             break;
         }
         case WidgetsView::NewPreset:
@@ -459,6 +482,9 @@ void WidgetsPanel::prepareThumbnails(const State& s) {
     if (s.view == WidgetsView::Plugin && s.tab == WidgetsTab::Look) {
         for (const auto& t : s.themes) wanted.push_back(&t.thumb);
     }
+    if (s.view == WidgetsView::Widget) {
+        for (const auto& t : s.widgetThemes) wanted.push_back(&t.thumb);
+    }
     auto* d2d = m_surface.d2d();
     winrt::com_ptr<ID2D1Image> target;
     bool switched = false;
@@ -586,43 +612,57 @@ void WidgetsPanel::drawWidgets(const State& s) {
 }
 
 void WidgetsPanel::drawWidget(const State& s) {
-    drawText(s.widgetDescription, kDescRect, m_paraFormat.get(), kTextDim);
-    drawChoice(kWAnchor, WidgetsControl::Anchor, L"Stays", {L"In place", L"In the game", L"With your head"}, s.anchor, s);
-    drawChoice(kWOpacity, WidgetsControl::Opacity, L"Opacity", {L"100%", L"85%", L"70%", L"50%"}, s.opacity, s);
-    drawToggleRow(kWLocked, WidgetsControl::Locked, L"Locked", s.locked, s, L"Can't be grabbed by accident");
-    for (size_t k = 0; k < s.options.size() && k < 3; ++k) {
+    auto* d2d = m_surface.d2d();
+    d2d->PushAxisAlignedClip({0, kWTop, kWidth, kHeight}, D2D1_ANTIALIAS_MODE_ALIASED);
+    drawText(s.widgetDescription, {kDescRect.left, kDescRect.top - s.scroll, kDescRect.right, kDescRect.bottom - s.scroll},
+             m_paraFormat.get(), kTextDim);
+    for (int i = 0; i < static_cast<int>(s.widgetThemes.size()); ++i) {
+        drawThemeCard(widgetThemeCard(i, s), s.widgetThemes[i], i == s.widgetStyle, WidgetsControl::WidgetStyle, i, kWtPicH, s);
+    }
+    drawChoice(widgetRow(0, s), WidgetsControl::Anchor, L"Stays", {L"In place", L"In the game", L"With your head"}, s.anchor, s);
+    drawChoice(widgetRow(1, s), WidgetsControl::Opacity, L"Opacity", {L"100%", L"85%", L"70%", L"50%"}, s.opacity, s);
+    drawToggleRow(widgetRow(2, s), WidgetsControl::Locked, L"Locked", s.locked, s, L"Can't be grabbed by accident");
+    for (size_t k = 0; k < optionRows(s); ++k) {
         const auto& o = s.options[k];
-        drawChoice(kWOption0 + k * kWOptionPitch, WidgetsControl::Option, o.label, o.choices, o.selected, s,
+        drawChoice(widgetRow(3 + k, s), WidgetsControl::Option, o.label, o.choices, o.selected, s,
                    static_cast<int>(k) * 16);
     }
-    drawButton(kResetRect, WidgetsControl::ResetPlace, L"", L"Reset position", false, s);  // Refresh
-    drawText(L"Puts it back at its default spot, in front of where you look.", kResetNote, m_paraFormat.get(), kTextDim);
+    const D2D1_RECT_F reset = resetRect(s);
+    drawButton(reset, WidgetsControl::ResetPlace, L"", L"Reset position", false, s);  // Refresh
+    drawText(L"Puts it back at its default spot, in front of where you look.", {550, reset.top, kRight, reset.bottom},
+             m_paraFormat.get(), kTextDim);
+    d2d->PopAxisAlignedClip();
+}
+
+// A theme pictured with a widget: the plugin's on the Look tab, a widget's own on its page.
+void WidgetsPanel::drawThemeCard(const D2D1_RECT_F& c, const ThemeCard& t, bool selected, WidgetsControl control, int index,
+                                 float picH, const State& s) {
+    const bool hover = s.hover.control == control && s.hover.index == index;
+    const bool pressed = s.pressed.control == control && s.pressed.index == index;
+    card(c, hover, pressed, selected);
+    const D2D1_RECT_F pic{c.left + 14, c.top + 14, c.right - 14, c.top + 14 + picH};
+    if (!t.thumb.key.empty()) {
+        drawThumbnail(t.thumb, pic);
+    } else {
+        m_surface.brush()->SetColor({0.20f, 0.23f, 0.28f, 1});
+        m_surface.d2d()->FillRoundedRectangle({pic, 16, 16}, m_surface.brush());
+        drawText(L"Aa", pic, m_tabFormat.get(), kTextDim);
+    }
+    const float y = pic.bottom + (picH > kWtPicH ? 10.0f : 0.0f);
+    drawText(t.name, {c.left + 22, y, c.right - 22, y + 46}, m_listFormat.get(), selected ? kText : kTextDim);
+    drawText(t.description, {c.left + 22, y + 46, c.right - 18, c.bottom - 4}, m_smallFormat.get(), kTextDim);
 }
 
 void WidgetsPanel::drawLook(const State& s) {
     for (int i = 0; i < static_cast<int>(s.themes.size()); ++i) {
-        const D2D1_RECT_F c = themeCard(i);
-        const ThemeCard& t = s.themes[i];
-        const bool hover = s.hover.control == WidgetsControl::Style && s.hover.index == i;
-        const bool pressed = s.pressed.control == WidgetsControl::Style && s.pressed.index == i;
-        card(c, hover, pressed, i == s.style);
-        const D2D1_RECT_F pic{c.left + 14, c.top + 14, c.right - 14, c.top + 210};
-        if (!t.thumb.key.empty()) {
-            drawThumbnail(t.thumb, pic);
-        } else {
-            m_surface.brush()->SetColor({0.20f, 0.23f, 0.28f, 1});
-            m_surface.d2d()->FillRoundedRectangle({pic, 16, 16}, m_surface.brush());
-            drawText(L"Aa", pic, m_tabFormat.get(), kTextDim);
-        }
-        drawText(t.name, {c.left + 22, c.top + 220, c.right - 22, c.top + 266}, m_listFormat.get(), i == s.style ? kText : kTextDim);
-        drawText(t.description, {c.left + 22, c.top + 266, c.right - 18, c.bottom - 8}, m_smallFormat.get(), kTextDim);
+        drawThemeCard(themeCard(i), s.themes[i], i == s.style, WidgetsControl::Style, i, 196, s);
     }
     drawChoice(kLBackground, WidgetsControl::Background, L"Background", {L"Panel", L"Transparent"}, s.transparent ? 1 : 0, s);
     drawToggleRow(kLGaze, WidgetsControl::GazeDim, L"Gaze dimming", s.gazeDim, s, L"Widgets you don't look at fade back");
     drawChoice(kLAnchor, WidgetsControl::AllAnchor, L"All widgets stay", {L"In place", L"In the game"}, s.allAnchor, s);
     drawText(s.drawsItself ? L"This plugin draws its widgets itself: it's told the theme and decides how to follow it."
                            : L"Each theme shows as much as it has room for: the same widget can be larger or smaller in "
-                             L"another theme, in the same place.",
+                             L"another theme, in the same place. A widget can also have its own theme: tap it on the Widgets tab.",
              kLookNote, m_paraFormat.get(), kTextDim);
 }
 

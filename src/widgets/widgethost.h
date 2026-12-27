@@ -20,6 +20,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -107,6 +108,8 @@ public:
     void setOpacity(size_t i, int index);
     void setLocked(size_t i, bool locked);
     void setOption(size_t i, size_t option, int choice);
+    // A theme of its own for one widget, or none: the plugin's.
+    void setWidgetStyle(size_t i, std::optional<Style> style);
     void resetPlacement(size_t i);
     int find(const std::string& key) const;
 
@@ -138,6 +141,8 @@ public:
     // Thumbnails: a widget as its plugin's preset shows it, or a sample of the plugin's widgets in a theme.
     Thumbnail widgetThumbnail(size_t i) const;
     Thumbnail themeThumbnail(const std::string& pluginId, Style style, bool transparent) const;
+    // One widget in a theme, on the background its plugin's preset has.
+    Thumbnail widgetThemeThumbnail(size_t i, Style style) const;
     // Draws a thumbnail into `canvas` (of the thumbnail's size), between the caller's BeginDraw and EndDraw.
     void paintThumbnail(const std::string& key, Canvas& canvas);
 
@@ -207,6 +212,7 @@ private:
     void canvasSizeFor(const Entry& e, const std::vector<int>& options, Style style, int& width, int& height) const;
     // The widget a theme is shown with: the first one switched on, else the first.
     int sampleEntry(const std::string& pluginId) const;
+    Thumbnail themedThumbnail(size_t i, Style style, bool transparent) const;
     void placeDefault(Entry& e, Placement& p);
     const Pose& anchorPose(Anchor anchor) const;  // what placements with this anchor are relative to
     void draw(Entry& e, const Placement& p, const DrawContext& ctx, float opacity, bool arranging, int overlay);

@@ -161,18 +161,20 @@ private:
     int m_historyCount[2] = {};
     double m_now = 0;
     bool m_triggerTouched[2] = {};  // off its rest position
-    double m_pullStart[2] = {};     // when it left it
+    float m_triggerLow[2] = {};     // the least it was pulled since the last click
+    double m_pullStart[2] = {};     // when it was there: the start of the next pull
     double m_lastFirm[2] = {};      // last time it was pulled past the press point
 
     // The left button is down at m_lockX/Y and the cursor stays there until the hand turns past the slop.
     bool m_locked = false;
     bool m_dragging = false;
     float m_lockX = 0, m_lockY = 0;
-    Vec3 m_lockDir;
+    Vec3 m_lockDir;  // the hand's aim at the press: the slop is measured from it
+    Vec3 m_spotDir;  // the aim that m_lockX/Y is from (the first click's, in a double click)
     int m_lockWindow = -1;
     double m_lockTime = 0;
     // The last click, for a double click on the same spot.
-    double m_lastClickTime = -1e9;
+    double m_lastClickTime = -1e9;  // when it was pressed
     float m_lastClickX = 0, m_lastClickY = 0;
     Vec3 m_lastClickDir;
     int m_lastClickWindow = -2;

@@ -1571,6 +1571,13 @@ void Overlay::activateWidgets(const WidgetsHit& hit) {
         case WidgetsControl::Option:
             if (pageValid) m_widgets.setOption(m_widgetPage, static_cast<size_t>(hit.index / 16), hit.index % 16);
             break;
+        case WidgetsControl::WidgetStyle:
+            if (pageValid) {
+                std::optional<widgets::Style> own;
+                if (hit.index > 0) own = static_cast<widgets::Style>(std::min(hit.index, widgets::kStyleCount) - 1);
+                m_widgets.setWidgetStyle(m_widgetPage, own);
+            }
+            break;
         case WidgetsControl::ResetPlace:
             if (pageValid) m_widgets.resetPlacement(m_widgetPage);
             break;
@@ -1687,6 +1694,7 @@ WidgetsPanel::State Overlay::widgetsState() const {
             card.name = m_widgets.info(i).name;
             card.on = p.enabled;
             card.detail = widgets::anchorName(p.anchor);
+            if (p.style && page->builtin) card.detail += std::wstring(L" · ") + widgets::styleName(*p.style);
             if (p.locked) card.detail += L" · locked";
             if (s.tab == WidgetsTab::Widgets && s.view == WidgetsView::Plugin) card.thumb = m_widgets.widgetThumbnail(i);
             s.widgets.push_back(card);
@@ -1760,6 +1768,17 @@ WidgetsPanel::State Overlay::widgetsState() const {
         s.anchor = static_cast<int>(p.anchor);
         s.opacity = p.opacity;
         s.locked = p.locked;
+        if (page && page->builtin) {
+            const widgets::Style global = m_widgets.preset(page->id).style;
+            s.widgetThemes.push_back({L"As global", std::wstring(L"Now ") + widgets::styleName(global),
+                                      m_widgets.widgetThemeThumbnail(m_widgetPage, global)});
+            for (int k = 0; k < widgets::kStyleCount; ++k) {
+                const auto style = static_cast<widgets::Style>(k);
+                s.widgetThemes.push_back({widgets::styleName(style), widgets::styleDescription(style),
+                                          m_widgets.widgetThemeThumbnail(m_widgetPage, style)});
+            }
+            s.widgetStyle = p.style ? static_cast<int>(*p.style) + 1 : 0;
+        }
         for (const auto& o : info.options) {
             WidgetsPanel::Option opt;
             opt.label = o.label;

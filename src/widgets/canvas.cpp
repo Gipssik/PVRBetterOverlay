@@ -296,6 +296,27 @@ void Canvas::polyline(const std::vector<D2D1_POINT_2F>& points, const Rgba& colo
     d2d()->DrawGeometry(path.get(), brush, width);
 }
 
+void Canvas::polygon(const std::vector<D2D1_POINT_2F>& points, const Rgba& color) {
+    if (points.size() < 3) return;
+    winrt::com_ptr<ID2D1Factory> factory;
+    d2d()->GetFactory(factory.put());
+    winrt::com_ptr<ID2D1PathGeometry> path;
+    if (FAILED(factory->CreatePathGeometry(path.put()))) return;
+    winrt::com_ptr<ID2D1GeometrySink> sink;
+    if (FAILED(path->Open(sink.put()))) return;
+    sink->BeginFigure(points.front(), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLines(points.data() + 1, static_cast<UINT32>(points.size() - 1));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+    auto* brush = this->brush();
+    if (m_transparent) {
+        brush->SetColor({0, 0, 0, 0.22f * color.a});
+        d2d()->DrawGeometry(path.get(), brush, 5);
+    }
+    brush->SetColor(d2(color));
+    d2d()->FillGeometry(path.get(), brush);
+}
+
 void Canvas::circle(D2D1_POINT_2F c, float radius, const Rgba& color) {
     auto* brush = this->brush();
     brush->SetColor(d2(color));

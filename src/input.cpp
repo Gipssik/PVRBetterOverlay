@@ -30,7 +30,11 @@ const float kRewindCos = std::cos(degToRad(6.0f));      // further than this fro
 constexpr double kQuickClickS = 0.25;      // a press this short is a click while the hand turns less than ...
 const float kQuickSlopCos = std::cos(degToRad(5.0f));
 const float kSlopCos = std::cos(degToRad(1.5f));        // ... after it, turning this far starts a drag
-const float kDoubleClickCos = std::cos(degToRad(1.5f)); // a second click this close lands on the first one
+// A second click lands on the first one if it's a double click: soon after it and this close. A slower one may as well
+// be a correction of a near miss (which takes half a second or so), so by then only a hand that kept still counts.
+constexpr double kFastDoubleClickS = 0.35;  // press to press
+const float kDoubleClickCos = std::cos(degToRad(0.8f));
+const float kSlowDoubleClickCos = std::cos(degToRad(0.2f));
 
 std::wstring foregroundProcessName() {
     DWORD pid = 0;
@@ -226,6 +230,11 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
             m_triggerTouched[h] = false;
         } else if (!m_triggerTouched[h]) {
             m_triggerTouched[h] = true;
+            m_triggerLow[h] = trigger;
+            m_pullStart[h] = m_now;
+        } else if (!m_triggerHeld[h] && trigger <= m_triggerLow[h]) {
+            // Still going down, or only partly let go since the last click: the next pull starts here.
+            m_triggerLow[h] = trigger;
             m_pullStart[h] = m_now;
         }
         const bool held = m_triggerHeld[h] ? trigger > kTriggerRelease : trigger > kTriggerPress;
@@ -237,6 +246,8 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
             const double pull = m_now - m_pullStart[h] <= kPullWindowS ? m_pullStart[h] : m_now;
             rewound[h] = rewind(h, std::min(pull, m_now - kSettleS));
         } else if (triggerReleased[h]) {
+            m_triggerLow[h] = trigger;
+            m_pullStart[h] = m_now;
             // Aim from just before the finger started letting go.
             const double firm = m_now - m_lastFirm[h] <= kPullWindowS ? m_lastFirm[h] : m_now;
             rewound[h] = rewind(h, std::min(firm, m_now - kSettleS));
@@ -335,11 +346,14 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
         m_lockX = rewound[h] ? ray.pixelX : (m_haveSmoothed ? m_smoothX : ray.pixelX);
         m_lockY = rewound[h] ? ray.pixelY : (m_haveSmoothed ? m_smoothY : ray.pixelY);
         m_lockDir = rewound[h] ? rewound[h]->dir : ray.dir;
+        m_spotDir = m_lockDir;
         // The second click of a double click: the same spot, or Windows sees two single clicks.
-        if (m_now - m_lastClickTime <= GetDoubleClickTime() / 1000.0 && ray.window == m_lastClickWindow &&
-            dot(m_lockDir, m_lastClickDir) >= kDoubleClickCos) {
+        const double sinceLast = m_now - m_lastClickTime;
+        if (sinceLast <= GetDoubleClickTime() / 1000.0 && ray.window == m_lastClickWindow &&
+            dot(m_lockDir, m_lastClickDir) >= (sinceLast <= kFastDoubleClickS ? kDoubleClickCos : kSlowDoubleClickCos)) {
             m_lockX = m_lastClickX;
             m_lockY = m_lastClickY;
+            m_spotDir = m_lastClickDir;  // where that spot is: a row of clicks can't carry it along with the hand
         }
         m_locked = true;
         m_dragging = false;
@@ -351,10 +365,10 @@ LayoutAdjust PointerInput::update(const pvrTrackingState& tracking, const pvrInp
         haptic(h);
     } else if (triggerReleased[h] && m_leftDown) {
         if (m_locked) {
-            m_lastClickTime = m_now;
+            m_lastClickTime = m_lockTime;  // press to press, as Windows counts
             m_lastClickX = m_lockX;
             m_lastClickY = m_lockY;
-            m_lastClickDir = m_lockDir;
+            m_lastClickDir = m_spotDir;
             m_lastClickWindow = m_lockWindow;
         } else if (m_dragging && rewound[h] && m_ownsCursor && ray.hit) {
             // Drop where the laser was before letting go turned the controller.

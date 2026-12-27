@@ -6,6 +6,7 @@
 // active preset and which plugins are on. The format is documented in docs/plugins.md.
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,7 @@ struct Placement {
     int opacity = 0;            // index into kOpacities
     bool locked = false;        // can't be grabbed while arranging
     std::map<std::string, int> options;  // option key -> chosen index
+    std::optional<Style> style;          // its own theme; none = the preset's
 };
 
 inline constexpr int kAnchorCount = 3;  // the choices' order in the sheet too
@@ -48,6 +50,7 @@ struct Preset {
     std::wstring game;          // exe name (lower case) this preset switches on for; empty = none
     std::map<std::string, Placement> widgets;  // widget id -> placement
     std::map<std::string, int> settings;       // the plugin's setting key -> chosen index
+    Style styleOf(const Placement& w) const { return w.style.value_or(style); }
 };
 
 std::string presetToJson(const Preset& preset);

@@ -9,6 +9,7 @@
 #include <deque>
 #include <map>
 
+#include "sim/damage.h"
 #include "sim/simcalc.h"
 #include "widgets/kit.h"
 
@@ -886,137 +887,293 @@ private:
 };
 // ---- Damage ----------------------------------------------------------------------------------------------
 
-// 0 intact .. 1 destroyed: green, yellow, red.
+// Intact parts are grey, so color only ever means damage: yellow, orange, red.
+constexpr Rgba kIntact{0.43f, 0.455f, 0.50f, 1};
+
 Rgba damageColor(float k) {
-    if (k <= 0.005f) return c::kGood;
-    return k < 0.5f ? mix(c::kGood, c::kWarn, k * 2) : mix(c::kWarn, c::kBad, (k - 0.5f) * 2);
+    return k <= sim::kDamageSeen ? kIntact : mix(c::kWarn, c::kBad, (k - 0.1f) / 0.6f);
+}
+Rgba damageColor(const sim::DamageItem& item) {
+    switch (item.kind) {
+        case sim::DamageKind::Puncture: return c::kWarn;
+        case sim::DamageKind::Body: return item.severity < 0.5f ? c::kWarn : c::kBad;  // as the part itself: some / heavy
+        default: return damageColor(item.severity);
+    }
 }
 
+// The car as the game's own HUD draws it: the body's outline in parts, and at each corner the tyre, the brake and the
+// suspension as shapes of their own. Around it, by theme: Standard labels what's damaged, Detailed also says what it
+// does to the car, Large lists the worst three, Minimal has the numbers at the corners.
 class DamageWidget : public Widget {
 public:
     DamageWidget() {
-        m_info = {"damage", L"Damage", L"The car from above with its damaged parts, and aero, body and suspension damage in %",
+        m_info = {"damage", L"Damage", L"The car from above with its damaged body, suspension and wheels labeled, and aero damage in %",
                   600, 440, 0.2f, -0.42f, -0.3f, 0.75f, true, 10, {}};
     }
     const WidgetInfo& info() const override { return m_info; }
     void canvasSize(const std::vector<int>&, Style style, int& width, int& height) const override {
         const Metrics& m = metricsFor(style);
-        const float k = kit::scale(m);
-        width = px(pick(style, 600.0f, 540.0f, 760.0f, 340.0f));
-        height = px(m.detail == Detail::Bare ? m.pad + 3 * m.rowH + kit::tail(m) : m.top() + 8 * k + 380 * k + kit::tail(m));
+        width = px(pick(style, 600.0f, 760.0f, 700.0f, 344.0f));
+        const Car car = place(style, static_cast<float>(width));
+        height = px(car.y(kBottom) + (m.detail == Detail::Bare ? m.pad : kit::tail(m)));
     }
     void draw(Canvas& cv, const DrawContext& ctx) override {
         const auto& p = ctx.snapshot.player;
         const Metrics& m = cv.metrics();
-        const float k = kit::scale(m);
+        const Car car = place(cv.style(), cv.width());
+        auto items = sim::damageItems(p);
+        const bool known = sim::damageKnown(p);
         cv.plate(full(cv));
-        cv.title(L"DAMAGE", p.overheating ? L"ENGINE OVERHEATING" : L"", c::kBad);
-        int dentSum = 0;
-        for (int d : p.dents) dentSum += std::clamp(d, 0, 2);
-        const float body = std::min(1.0f, dentSum / 16.0f + (p.partDetached ? 0.25f : 0.0f));
-        // The worst corner, or OFF when a wheel is gone.
-        float worst = -1;
-        bool off = false;
-        for (int i = 0; i < 4; ++i) {
-            worst = std::max(worst, p.suspensionDamage[i]);
-            off = off || p.wheels[i].detached;
+        if (p.overheating) {
+            cv.title(L"DAMAGE", L"ENGINE OVERHEATING", c::kBad);
+        } else {
+            cv.title(L"DAMAGE", !known ? L"NO AERO / SUSPENSION DATA" : items.empty() ? L"NO DAMAGE" : L"");
         }
-        const std::wstring susp = off ? L"OFF" : worst >= 0 ? fmt(L"%.0f%%", worst * 100) : L"-";
-        const Rgba suspColor = off ? c::kBad : worst >= 0 ? damageColor(worst) : c::kFaint;
-        auto pct = [&](float v, bool known) { return known ? fmt(L"%.0f%%", v * 100) : std::wstring(L"-"); };
-
-        if (m.detail == Detail::Bare) {
-            // Just the numbers.
-            const float x0 = m.pad, x1 = cv.width() - m.pad;
-            const float y = m.pad;
-            row(cv, L"Aero", pct(p.aeroDamage, p.aeroDamage >= 0), x0, x1, y,
-                p.aeroDamage >= 0 ? damageColor(p.aeroDamage) : c::kFaint);
-            row(cv, L"Body", pct(body, true), x0, x1, y + m.rowH, damageColor(body));
-            row(cv, L"Suspension", susp, x0, x1, y + 2 * m.rowH, suspColor);
-            return;
-        }
-        const float carTop = m.top() + 8 * k;
-        drawCar(cv, p, {m.pad + 44 * k, carTop, m.pad + 204 * k, carTop + 344 * k}, ctx.now, k);
-
-        // Numbers on the right.
-        const float x0 = m.pad + 270 * k, x1 = cv.width() - m.pad;
-        const float block = m.rowH * 1.4f;
-        float y = carTop;
-        auto bar = [&](const wchar_t* label, const std::wstring& value, float damage, const Rgba& color) {
-            row(cv, label, value, x0, x1, y, color, 1.05f, m.rowH * 0.85f);
-            cv.bar({x0, y + m.rowH * 0.88f, x1, y + m.rowH * 0.88f + 5 * k}, damage, color, false, 2 * k);
-            y += block;
-        };
-        bar(L"Aero", pct(p.aeroDamage, p.aeroDamage >= 0), std::max(0.0f, p.aeroDamage),
-            p.aeroDamage >= 0 ? damageColor(p.aeroDamage) : c::kFaint);
-        bar(L"Body", pct(body, true), body, damageColor(body));
-        if (m.detail == Detail::Essential) {
-            bar(L"Suspension", susp, off ? 1.0f : std::max(0.0f, worst), suspColor);
-            return;
-        }
-        cv.text(L"Suspension", {x0, y, x1, y + m.rowH * 0.85f}, m.label, c::kDim, Align::Left, Font::Label, DWRITE_FONT_WEIGHT_NORMAL);
-        y += m.rowH * 0.9f;
-        const wchar_t* names[] = {L"FL", L"FR", L"RL", L"RR"};
-        const float half = (x1 - x0) / 2, cellH = m.rowH * 0.92f;
-        for (int i = 0; i < 4; ++i) {
-            const float cx = x0 + (i % 2) * half, cy = y + (i / 2) * cellH;
-            const float v = p.suspensionDamage[i];
-            const bool gone = p.wheels[i].detached;
-            cv.text(names[i], {cx, cy, cx + half - 10 * k, cy + cellH}, m.label * 0.85f, c::kDim, Align::Left, Font::Label,
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            cv.text(gone ? L"OFF" : v >= 0 ? fmt(L"%.0f%%", v * 100) : L"-", {cx, cy, cx + half - 14 * k, cy + cellH}, m.value * 0.93f,
-                    gone ? c::kBad : v >= 0 ? damageColor(v) : c::kFaint, Align::Right, Font::Number, DWRITE_FONT_WEIGHT_NORMAL);
+        drawCar(cv, p, car, ctx.now);
+        switch (m.detail) {
+            case Detail::Bare: corners(cv, p, car); break;
+            case Detail::Essential: worst(cv, std::move(items), car, known); break;
+            default: callouts(cv, p, items, car); break;
         }
     }
 
 private:
-    // Eight body panels around a cabin, wheels at the corners, the rear wing behind.
-    static void drawCar(Canvas& cv, const sim::Player& p, const D2D1_RECT_F& r, double now, float k) {
-        const float w = r.right - r.left, h = r.bottom - r.top, gap = 5 * k;
-        const float side = w * 0.3f, rowH = h * 0.26f;
-        // The game's order of p.dents, drawn as: front left, front, front right, left, right, rear left, rear,
-        // rear right (TinyPedal's mapping).
-        const int index[8] = {1, 0, 7, 2, 6, 3, 4, 5};
-        const D2D1_RECT_F parts[8] = {
-            {r.left, r.top, r.left + side - gap / 2, r.top + rowH},
-            {r.left + side + gap / 2, r.top, r.right - side - gap / 2, r.top + rowH},
-            {r.right - side + gap / 2, r.top, r.right, r.top + rowH},
-            {r.left, r.top + rowH + gap, r.left + side - gap / 2, r.bottom - rowH - gap},
-            {r.right - side + gap / 2, r.top + rowH + gap, r.right, r.bottom - rowH - gap},
-            {r.left, r.bottom - rowH, r.left + side - gap / 2, r.bottom},
-            {r.left + side + gap / 2, r.bottom - rowH, r.right - side - gap / 2, r.bottom},
-            {r.right - side + gap / 2, r.bottom - rowH, r.right, r.bottom},
+    using Point = D2D1_POINT_2F;
+
+    // The drawing's own units: x from the car's middle, y down, from kTop (the nose) to kBottom (the rear wing).
+    static constexpr float kTop = 64, kBottom = 422, kHalfWidth = 118;
+    static constexpr float kAxle[2] = {164, 320};
+    struct Car {
+        float cx = 0, top = 0, u = 1;  // the middle, where y = 0 is, and the scale
+        float x(float v) const { return cx + v * u; }
+        float y(float v) const { return top + v * u; }
+        Point at(float px, float py) const { return {x(px), y(py)}; }
+    };
+    static Car place(Style style, float width) {
+        const Metrics& m = metricsFor(style);
+        switch (m.detail) {
+            case Detail::Bare: return {width / 2, m.pad - kTop * 0.7f, 0.7f};
+            case Detail::Essential: return {m.pad + kHalfWidth * 1.1f, m.top() - kTop * 1.1f, 1.1f};
+            default: return {width / 2, 0, kit::scale(m)};
+        }
+    }
+
+    static void curve(std::vector<Point>& out, Point a, Point b, Point e, Point d) {
+        constexpr int kSteps = 12;
+        for (int i = 0; i <= kSteps; ++i) {
+            const float t = static_cast<float>(i) / kSteps, s = 1 - t;
+            const float ka = s * s * s, kb = 3 * s * s * t, ke = 3 * s * t * t, kd = t * t * t;
+            out.push_back({ka * a.x + kb * b.x + ke * e.x + kd * d.x, ka * a.y + kb * b.y + ke * e.y + kd * d.y});
+        }
+    }
+
+    static void drawCar(Canvas& cv, const sim::Player& p, const Car& car, double now) {
+        const float u = car.u;
+        const Rgba gone = c::kBad.withAlpha(std::fmod(now * 2, 1.0) < 0.6 ? 1.0f : 0.35f);  // flashing
+        auto body = [&](int zone, const std::vector<Point>& pts) {
+            const int dent = sim::bodyDent(p, zone);
+            cv.polyline(pts, dent == 0 ? kIntact : dent == 1 ? c::kWarn : c::kBad, 13 * u);
         };
-        for (int i = 0; i < 8; ++i) {
-            const int dent = std::clamp(p.dents[index[i]], 0, 2);
-            const Rgba col = dent == 0 ? Rgba{1, 1, 1, 0.16f} : dent == 1 ? c::kWarn : c::kBad;
-            cv.fill(parts[i], col, 10 * k);
+        for (const float s : {-1.0f, 1.0f}) {
+            const bool right = s > 0;
+            std::vector<Point> front, rear;
+            curve(front, car.at(104 * s, 118), car.at(98 * s, 92), car.at(74 * s, 78), car.at(38 * s, 73));
+            curve(rear, car.at(104 * s, 366), car.at(102 * s, 382), car.at(88 * s, 390), car.at(38 * s, 390));
+            body(right ? sim::kFrontRight : sim::kFrontLeft, front);
+            body(right ? sim::kRearRight : sim::kRearLeft, rear);
+            body(right ? sim::kRight : sim::kLeft, {car.at(98 * s, 212), car.at(98 * s, 272)});
         }
-        // The cabin.
-        cv.outline({r.left + side + gap * 1.5f, r.top + rowH + gap * 1.5f, r.right - side - gap * 1.5f, r.bottom - rowH - gap * 1.5f},
-                   {1, 1, 1, 0.18f}, 2, 8 * k);
+        std::vector<Point> nose;
+        curve(nose, car.at(-32, 72), car.at(-10, 70), car.at(10, 70), car.at(32, 72));
+        body(sim::kFront, nose);
+        body(sim::kRear, {car.at(-32, 390), car.at(32, 390)});
+
         // Rear wing, or its outline flashing when it's gone.
-        const D2D1_RECT_F wing{r.left - 6 * k, r.bottom + 10 * k, r.right + 6 * k, r.bottom + 22 * k};
-        if (p.partDetached) {
-            if (std::fmod(now * 2, 1.0) < 0.6) cv.outline(wing, c::kBad, 2, 4);
+        const D2D1_RECT_F wing{car.x(-110), car.y(408), car.x(110), car.y(kBottom)};
+        if (!p.partDetached) {
+            cv.fill(wing, kIntact, 6 * u);
         } else {
-            cv.fill(wing, {1, 1, 1, 0.16f}, 4);
+            cv.outline(wing, gone, 3 * u, 6 * u);
         }
-        // Wheels: suspension damage when the game tells it, red outline when off, yellow when flat.
-        const float ww = 26 * k, wh = h * 0.2f;
         for (int i = 0; i < 4; ++i) {
-            const bool left = i % 2 == 0, front = i < 2;
-            const float x = left ? r.left - ww - 8 * k : r.right + 8 * k;
-            const float y = front ? r.top + rowH * 0.35f : r.bottom - rowH * 0.35f - wh;
-            const D2D1_RECT_F wr{x, y, x + ww, y + wh};
+            const float s = i % 2 == 0 ? -1.0f : 1.0f, y = kAxle[i / 2];
+            auto box = [&](float x0, float x1, float half) {
+                return D2D1_RECT_F{car.x(std::min(x0 * s, x1 * s)), car.y(y - half), car.x(std::max(x0 * s, x1 * s)), car.y(y + half)};
+            };
             const sim::Wheel& wheel = p.wheels[i];
-            if (wheel.detached) {
-                cv.outline(wr, c::kBad, 2, 6);
-                continue;
+            // The tyre: its outline flashing when the wheel is off, a yellow edge when flat.
+            const D2D1_RECT_F tyre = box(80, kHalfWidth, 36);
+            if (!wheel.detached) {
+                cv.fill(tyre, c::kDim, 12 * u);
+                if (wheel.flat) cv.outline(tyre, c::kWarn, 5 * u, 12 * u);
+            } else {
+                cv.outline(tyre, gone, 3 * u, 12 * u);
             }
+            cv.fill(box(68, 76, 22), kIntact, 4 * u);  // the brake
+            // The suspension: only an outline while the game hasn't told.
+            const std::vector<Point> arm{car.at(26 * s, y - 28), car.at(62 * s, y), car.at(26 * s, y + 28)};
             const float v = p.suspensionDamage[i];
-            cv.fill(wr, v >= 0 ? damageColor(v).withAlpha(0.85f) : Rgba{1, 1, 1, 0.35f}, 6);
-            if (wheel.flat) cv.outline(wr, c::kWarn, 3, 6);
+            if (v >= 0 || wheel.detached) {
+                cv.polygon(arm, wheel.detached ? c::kBad : damageColor(v));
+            } else {
+                cv.polyline({arm[0], arm[1], arm[2], arm[0]}, kIntact, 2 * u);
+            }
+        }
+    }
+
+    static std::wstring percent(float v) { return v < 0 ? std::wstring(L"-") : fmt(L"%.0f%%", v * 100); }
+    static Rgba numberColor(float v) { return v < 0 ? c::kFaint : v <= sim::kDamageSeen ? c::kDim : damageColor(v); }
+
+    // Text no wider than its box: smaller type rather than an ellipsis.
+    static void fitted(Canvas& cv, const std::wstring& s, const D2D1_RECT_F& r, float size, const Rgba& color, Align align,
+                       Font font, DWRITE_FONT_WEIGHT weight) {
+        const float w = cv.measure(s, size, font, weight), room = r.right - r.left - 1;
+        cv.text(s, r, w > room ? size * room / w : size, color, align, font, weight);
+    }
+
+    // Minimal: suspension at each corner, aero and body beside the tail.
+    static void corners(Canvas& cv, const sim::Player& p, const Car& car) {
+        const Metrics& m = cv.metrics();
+        const float size = m.value * 0.8f, gap = 6;
+        auto number = [&](const std::wstring& s, bool right, float y, const Rgba& color) {
+            const float edge = kHalfWidth * car.u + gap;
+            const D2D1_RECT_F r = right ? D2D1_RECT_F{car.cx + edge, y - size * 0.7f, cv.width() - 6, y + size * 0.7f}
+                                        : D2D1_RECT_F{6, y - size * 0.7f, car.cx - edge, y + size * 0.7f};
+            fitted(cv, s, r, size, color, right ? Align::Left : Align::Right, Font::Number, DWRITE_FONT_WEIGHT_NORMAL);
+        };
+        for (int i = 0; i < 4; ++i) {
+            const bool off = p.wheels[i].detached;
+            const float v = p.suspensionDamage[i];
+            number(off ? L"OFF" : percent(v), i % 2 == 1, car.y(kAxle[i / 2]), off ? c::kBad : numberColor(v));
+        }
+        const float y = car.y(kBottom) - size * 0.6f, labelH = m.label;
+        const float body = sim::bodyDamage(p);
+        for (const bool right : {false, true}) {
+            const float v = right ? body : p.aeroDamage;
+            const D2D1_RECT_F r = right ? D2D1_RECT_F{cv.width() - m.pad - 60, 0, cv.width() - m.pad, 0} : D2D1_RECT_F{m.pad, 0, m.pad + 60, 0};
+            const Align a = right ? Align::Right : Align::Left;
+            cv.text(right ? L"Body" : L"Aero", {r.left, y - size * 0.7f - labelH, r.right, y - size * 0.6f}, m.label * 0.85f, c::kDim, a,
+                    Font::Label, DWRITE_FONT_WEIGHT_NORMAL);
+            fitted(cv, percent(v), {r.left, y - size * 0.7f, r.right, y + size * 0.7f}, size, numberColor(v), a, Font::Number,
+                   DWRITE_FONT_WEIGHT_NORMAL);
+        }
+    }
+
+    // Large: the worst three, big, beside the car.
+    static void worst(Canvas& cv, std::vector<sim::DamageItem> items, const Car& car, bool known) {
+        const Metrics& m = cv.metrics();
+        const float x0 = car.x(kHalfWidth) + 44, x1 = cv.width() - m.pad;
+        const float top = car.y(kTop), bottom = car.y(kBottom);
+        if (items.empty()) {
+            if (known) cv.text(L"OK", {x0, top, x1, bottom}, m.big, c::kDim, Align::Center, Font::Number, DWRITE_FONT_WEIGHT_NORMAL);
+            return;
+        }
+        std::stable_sort(items.begin(), items.end(), [](const auto& a, const auto& b) { return a.severity > b.severity; });
+        constexpr size_t kMost = 3;
+        const float moreH = m.label * 1.3f, block = (bottom - top - moreH) / kMost;
+        for (size_t i = 0; i < std::min(items.size(), kMost); ++i) {
+            const float y = top + i * block;
+            cv.text(items[i].label, {x0, y, x1, y + m.label * 1.25f}, m.label, c::kDim, Align::Left, Font::Label, DWRITE_FONT_WEIGHT_NORMAL);
+            fitted(cv, items[i].name, {x0, y + m.label * 1.2f, x1, y + m.label * 1.2f + m.value * 1.45f}, m.value * 1.25f,
+                   damageColor(items[i]), Align::Left, Font::Number, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        }
+        if (items.size() > kMost) {
+            cv.text(L"+" + std::to_wstring(items.size() - kMost) + L" more", {x0, bottom - moreH, x1, bottom}, m.label * 0.9f, c::kDim,
+                    Align::Left, Font::Label, DWRITE_FONT_WEIGHT_NORMAL);
+        }
+    }
+
+    // Standard and Detailed: a line from each damaged part to its label beside the car.
+    static void callouts(Canvas& cv, const sim::Player& p, const std::vector<sim::DamageItem>& items, const Car& car) {
+        const Metrics& m = cv.metrics();
+        const bool tips = cv.shows(Detail::Full);
+        const float u = car.u;
+        const float nameSize = tips ? m.label : m.value * 0.8f, smallSize = tips ? m.label * 0.95f : m.label * 0.72f;
+        const float gap = (nameSize + smallSize) * 1.25f;  // one label to the next
+        struct Label {
+            const sim::DamageItem* item;
+            Point from;
+            float y;
+        };
+        std::vector<Label> sides[2];
+        for (const auto& item : items) {
+            float x = 0, y = 0;
+            int side = item.where % 2;
+            switch (item.kind) {
+                case sim::DamageKind::Aero: {
+                    // The whole car, so no line: under the title.
+                    const float ay = car.y(56), h = m.label * 1.25f;
+                    cv.text(L"Aero " + item.name, {m.pad, ay, car.cx, ay + h}, m.label * 0.95f, damageColor(item), Align::Left,
+                            Font::Number, DWRITE_FONT_WEIGHT_NORMAL);
+                    if (tips) {
+                        cv.text(item.tip, {m.pad, ay + h, car.cx, ay + h + smallSize * 1.3f}, smallSize, c::kText, Align::Left,
+                                Font::Label, DWRITE_FONT_WEIGHT_NORMAL);
+                    }
+                    continue;
+                }
+                case sim::DamageKind::Body:
+                    switch (item.where) {
+                        case sim::kFront: side = 1, x = 24, y = 71; break;
+                        case sim::kRear: side = 0, x = 24, y = 390; break;
+                        case sim::kLeft:
+                        case sim::kRight: side = item.where == sim::kRight, x = 98, y = 242; break;
+                        case sim::kFrontLeft:
+                        case sim::kFrontRight: side = item.where == sim::kFrontRight, x = 88, y = 94; break;
+                        default: side = item.where == sim::kRearRight, x = 88, y = 384; break;
+                    }
+                    break;
+                case sim::DamageKind::Suspension: x = 40, y = kAxle[item.where / 2]; break;
+                case sim::DamageKind::WheelOff: x = 99, y = kAxle[item.where / 2]; break;
+                case sim::DamageKind::Puncture: x = 99, y = kAxle[item.where / 2] + 22; break;
+                case sim::DamageKind::WingOff: side = 0, x = 104, y = 415; break;
+            }
+            // From the nose the line goes up and out, clear of the front corner.
+            const bool nose = item.kind == sim::DamageKind::Body && item.where == sim::kFront;
+            sides[side].push_back({&item, car.at(side ? x : -x, y), car.y(nose ? (p.overheating ? 72.0f : 50.0f) : y)});
+        }
+        for (int side = 0; side < 2; ++side) {
+            auto& labels = sides[side];
+            // The left side starts under the aero number.
+            const float first = side ? car.y(50) : car.y(56) + m.label * 1.25f + (tips ? smallSize * 1.3f : 0) + nameSize * 1.1f;
+            const float last = cv.height() - smallSize * 1.25f - m.pad * 0.3f;
+            // More than fits: the car still shows them, the least bad go without a label.
+            const size_t most = static_cast<size_t>(std::max(1.0f, std::floor((last - first) / gap) + 1));
+            while (labels.size() > most) {
+                labels.erase(std::min_element(labels.begin(), labels.end(), [](const Label& a, const Label& b) {
+                    return a.item->severity < b.item->severity;
+                }));
+            }
+            std::stable_sort(labels.begin(), labels.end(), [](const Label& a, const Label& b) { return a.from.y < b.from.y; });
+            // As close to their parts as they get without covering each other.
+            for (size_t i = 0; i < labels.size(); ++i) labels[i].y = std::max(labels[i].y, i ? labels[i - 1].y + gap : first);
+            for (size_t i = labels.size(); i-- > 0;) {
+                labels[i].y = std::min(labels[i].y, i + 1 == labels.size() ? last : labels[i + 1].y - gap);
+            }
+            const float s = side ? 1.0f : -1.0f;
+            const float elbow = car.x(128 * s), end = car.x(148 * s), edge = end + s * 7 * u;
+            const Align align = side ? Align::Left : Align::Right;
+            for (const Label& l : labels) {
+                const Rgba color = damageColor(*l.item);
+                const std::vector<Point> path{l.from, {elbow, l.y}, {end, l.y}};
+                cv.polyline(path, {0.05f, 0.055f, 0.07f, 0.9f}, 6 * u);  // sets the line off from the parts it crosses
+                cv.polyline(path, color, 2.2f * u);
+                cv.circle(l.from, 6 * u, {0.05f, 0.055f, 0.07f, 1});
+                cv.circle(l.from, 4 * u, color);
+                const float margin = m.pad * 0.5f;
+                const D2D1_RECT_F r = side ? D2D1_RECT_F{edge, 0, cv.width() - margin, 0} : D2D1_RECT_F{margin, 0, edge, 0};
+                const float upperSize = tips ? nameSize : smallSize, lowerSize = tips ? smallSize : nameSize;
+                const D2D1_RECT_F upper{r.left, l.y - upperSize * 1.2f, r.right, l.y};
+                const D2D1_RECT_F lower{r.left, l.y, r.right, l.y + lowerSize * 1.25f};
+                if (tips) {
+                    const bool named = l.item->kind == sim::DamageKind::WingOff;  // "REAR WING OFF" says it all
+                    fitted(cv, named ? l.item->name : l.item->label + L" " + l.item->name, upper, upperSize, color, align, Font::Number,
+                           DWRITE_FONT_WEIGHT_SEMI_BOLD);
+                    fitted(cv, l.item->tip, lower, lowerSize, c::kText, align, Font::Label, DWRITE_FONT_WEIGHT_NORMAL);
+                } else {
+                    fitted(cv, l.item->label, upper, upperSize, c::kDim, align, Font::Label, DWRITE_FONT_WEIGHT_NORMAL);
+                    fitted(cv, l.item->name, lower, lowerSize, color, align, Font::Number, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+                }
+            }
         }
     }
 

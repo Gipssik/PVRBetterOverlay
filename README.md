@@ -51,7 +51,8 @@ like the original, draws it over games and sends the home button to it.
   [TinyPedal](https://github.com/TinyPedal/TinyPedal). Grab them with the laser to place them in the cockpit
   or pin them to your view, resize them by a corner; presets that switch with the game.
 - **Themes for the widgets**: Standard, Detailed (everything, compact), Large (the key numbers, big) and
-  Minimal (just the numbers), each with a panel or transparent.
+  Minimal (just the numbers), each with a panel or transparent. One for all of a plugin's widgets, or a different
+  one for any of them.
 - **Plugins**: the widgets come in plugins, each with its own page (widgets, look, presets, settings).
   Other programs can add plugins (any language; they draw into shared memory). Import them from
   Downloads, switch them on and off in the headset. See [docs/plugins.md](docs/plugins.md).
@@ -93,6 +94,8 @@ like the original, draws it over games and sends the home button to it.
 | ![Settings sheet, Display tab](docs/screenshots/settings.jpg) | ![Theater mode: one large screen, dimmed scenery](docs/screenshots/theater.jpg) |
 | **Sim racing widgets in Le Mans Ultimate: radar, lap times, fuel, tyres, damage** | **Relative and standings by the A-pillar** |
 | ![Le Mans Ultimate cockpit with the radar over the track and lap times, fuel / energy, tyres and damage widgets by the dashboard](docs/screenshots/racing.jpg) | ![Le Mans Ultimate cockpit with the relative widget above the A-pillar](docs/screenshots/racing-relative.jpg) |
+| **The damage widget in each theme** | **A widget with its own theme** |
+| ![The damage widget in the Standard, Detailed, Large and Minimal themes after a crash: damaged body parts, suspension, a puncture and the lost rear wing](docs/screenshots/damage-widget.jpg) | ![The Damage widget's page: As global or one of the four themes, each pictured with the widget](docs/screenshots/widget-theme.jpg) |
 | **OBS's undocked chat beside the screens, added from the Windows sheet** | **A window's settings: over games, where it stays, opacity** |
 | ![OBS's chat window in VR to the left of the screens, with its bar and corner handles, and the Windows sheet's Add a window tab](docs/screenshots/windows.jpg) | ![A window's page in the Windows sheet: over games, in place or with your head, opacity, reset position, show on desktop, remove](docs/screenshots/window-settings.jpg) |
 | **System widgets arranged from the System plugin's page** | **A widget's settings** |
@@ -164,8 +167,9 @@ to it (the laser dims); the controller takes over again when you turn it more th
 Clicks forgive a moving hand: a click lands where the laser pointed before the trigger pull turned the
 controller, and the cursor holds still while the trigger is down until the hand turns past ~1.5° (~5° in the
 first quarter second, so a quick tap is always a click). Past that it's a drag from where you pressed, dropped
-where the laser pointed before you let go. A second click within the double-click time and ~1.5° of the first
-lands on the same spot. The overlay's own buttons use the same aim from before the pull and the release.
+where the laser pointed before you let go. A second click right after the first (0.35 s) and within ~0.8° of it
+lands on the same spot, so double clicks work; a slower one only if the laser hardly moved (~0.2°), so you can
+correct a near miss at once. The overlay's own buttons use the same aim from before the pull and the release.
 The screens come back automatically when a game exits.
 
 In hands-free mode a dot shows where you look while the controllers lie still (for 5 s, or right away once the

@@ -168,15 +168,15 @@ void quickFlickDrags() {
     CHECK(within(up->at.x, pixelAt(15), 3));
 }
 
-// Two taps 1 degree apart within the double-click time land on the same pixel.
+// Two taps 0.6 degrees apart within the double-click time land on the same pixel.
 void doubleClickLandsOnOneSpot() {
     Rig r;
     r.start(0);
     r.sweep(0, 0, 0, 1, 0.05f);
     r.sweep(0, 0, 1, 0, 0.05f);
-    r.hold(1, 0, 0.1f);
-    r.sweep(1, 1, 0, 1, 0.05f);
-    r.sweep(1, 1, 1, 0, 0.05f);
+    r.hold(0.6f, 0, 0.1f);
+    r.sweep(0.6f, 0.6f, 0, 1, 0.05f);
+    r.sweep(0.6f, 0.6f, 1, 0, 0.05f);
     const Event* first = r.find(MOUSEEVENTF_LEFTDOWN, 0);
     const Event* second = r.find(MOUSEEVENTF_LEFTDOWN, 1);
     CHECK(first && second);
@@ -192,6 +192,97 @@ void quickTapsApartStayApart() {
     r.sweep(0, 0, 1, 0, 0.05f);
     r.sweep(0, 4, 0, 0, 0.1f);
     r.sweep(4, 4, 0, 1, 0.05f);
+    r.sweep(4, 4, 1, 0, 0.05f);
+    const Event* second = r.find(MOUSEEVENTF_LEFTDOWN, 1);
+    CHECK(second && within(second->at.x, pixelAt(4)));
+}
+
+// Missing a little and clicking again half a second later, over and over: every click lands where the laser is by then,
+// not on the first one.
+void correctedClicksFollowTheLaser() {
+    Rig r;
+    r.start(0);
+    for (int i = 0; i < 4; ++i) {
+        const float yaw = static_cast<float>(i);
+        r.sweep(yaw, yaw, 0, 1, 0.05f);
+        r.sweep(yaw, yaw, 1, 0, 0.05f);
+        r.sweep(yaw, yaw + 1, 0, 0, 0.2f);
+        r.hold(yaw + 1, 0, 0.2f);
+    }
+    for (int i = 0; i < 4; ++i) {
+        const Event* down = r.find(MOUSEEVENTF_LEFTDOWN, i);
+        CHECK(down && within(down->at.x, pixelAt(static_cast<float>(i))));
+    }
+}
+
+// Fast clicks a degree apart: each lands where the laser is.
+void fastClicksDontDragTheFirstSpotAlong() {
+    Rig r;
+    r.start(0);
+    for (int i = 0; i < 5; ++i) {
+        const float yaw = static_cast<float>(i);
+        r.sweep(yaw, yaw, 0, 1, 0.05f);
+        r.sweep(yaw, yaw, 1, 0, 0.05f);
+        r.sweep(yaw, yaw + 1, 0, 0, 0.1f);
+    }
+    for (int i = 0; i < 5; ++i) {
+        const Event* down = r.find(MOUSEEVENTF_LEFTDOWN, i);
+        CHECK(down && within(down->at.x, pixelAt(static_cast<float>(i))));
+    }
+}
+
+// Fast clicks while the hand drifts by less than that: some share a spot, but the first one isn't carried along.
+void driftingFastClicksLeaveTheFirstSpot() {
+    Rig r;
+    r.start(0);
+    for (int i = 0; i < 5; ++i) {
+        const float yaw = 0.5f * i;
+        r.sweep(yaw, yaw, 0, 1, 0.05f);
+        r.sweep(yaw, yaw, 1, 0, 0.05f);
+        r.sweep(yaw, yaw + 0.5f, 0, 0, 0.1f);
+    }
+    const Event* last = r.find(MOUSEEVENTF_LEFTDOWN, 4);
+    CHECK(last && within(last->at.x, pixelAt(2), pixelAt(0) - pixelAt(0.9f)));
+}
+
+// A slower double click with a hand that hardly moves is still one spot.
+void slowDoubleClickLandsOnOneSpot() {
+    Rig r;
+    r.start(0);
+    r.sweep(0, 0, 0, 1, 0.05f);
+    r.sweep(0, 0, 1, 0, 0.05f);
+    r.hold(0.15f, 0, 0.3f);
+    r.sweep(0.15f, 0.15f, 0, 1, 0.05f);
+    r.sweep(0.15f, 0.15f, 1, 0, 0.05f);
+    const Event* first = r.find(MOUSEEVENTF_LEFTDOWN, 0);
+    const Event* second = r.find(MOUSEEVENTF_LEFTDOWN, 1);
+    CHECK(first && second && first->at.x == second->at.x);
+}
+
+// Holding the second click of a double click, 0.6 degrees from the first and wobbling away from it, isn't a drag.
+void heldSecondClickIsntADrag() {
+    Rig r;
+    r.start(0);
+    r.sweep(0, 0, 0, 1, 0.05f);
+    r.sweep(0, 0, 1, 0, 0.05f);
+    r.hold(0.6f, 0, 0.1f);
+    r.sweep(0.6f, 0.6f, 0, 1, 0.05f);
+    r.hold(2, 1, 0.5f);
+    r.sweep(2, 2, 1, 0, 0.05f);
+    const Event* down = r.find(MOUSEEVENTF_LEFTDOWN, 1);
+    const Event* up = r.find(MOUSEEVENTF_LEFTUP, 1);
+    CHECK(down && up && within(down->at.x, pixelAt(0)) && up->at.x == down->at.x);
+}
+
+// The trigger isn't let go all the way between two clicks: the second still aims from its own pull.
+void halfReleasedTriggerAimsAgain() {
+    Rig r;
+    r.start(0);
+    r.sweep(0, 0, 0, 1, 0.05f);
+    r.sweep(0, 0, 1, 0.25f, 0.05f);
+    r.sweep(0, 4, 0.25f, 0.25f, 0.1f);
+    r.hold(4, 0.25f, 0.1f);
+    r.sweep(4, 4, 0.25f, 1, 0.05f);
     r.sweep(4, 4, 1, 0, 0.05f);
     const Event* second = r.find(MOUSEEVENTF_LEFTDOWN, 1);
     CHECK(second && within(second->at.x, pixelAt(4)));
@@ -233,6 +324,12 @@ int main() {
     quickFlickDrags();
     doubleClickLandsOnOneSpot();
     quickTapsApartStayApart();
+    correctedClicksFollowTheLaser();
+    fastClicksDontDragTheFirstSpotAlong();
+    driftingFastClicksLeaveTheFirstSpot();
+    slowDoubleClickLandsOnOneSpot();
+    heldSecondClickIsntADrag();
+    halfReleasedTriggerAimsAgain();
     restingFingerClicksWhereItIs();
     clickDoesntMoveCursorWhileDown();
     if (g_failures == 0) std::printf("input_test: all passed\n");

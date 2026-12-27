@@ -735,8 +735,31 @@ int runPanelPreview(const std::wstring& outDir) {
                   {L"Other classes", {L"None", L"1 row", L"2 rows", L"3 rows"}, 3},
                   {L"Names", {L"Full", L"Short"}, 0}};
     ws.locked = true;
+    // The plugin's theme, or one of its own.
+    auto widgetThemes = [&](const char* id) {
+        const std::string key = std::string(widgets::kBuiltinPluginId) + "/" + id;
+        ws.widgetThemes = {{L"As global", L"Now Standard", thumb(key, widgets::Style::Standard, false, true)}};
+        for (int k = 0; k < widgets::kStyleCount; ++k) {
+            const auto style = static_cast<widgets::Style>(k);
+            ws.widgetThemes.push_back({widgets::styleName(style), widgets::styleDescription(style), thumb(key, style, false, true)});
+        }
+    };
+    widgetThemes("standings");
     saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
                    outDir + L"\\widgets_page.bmp");
+    ws.scroll = WidgetsPanel::maxScroll(ws);
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_page_scrolled.bmp");
+    ws.scroll = 0;
+    ws.widgetName = L"Damage";
+    ws.widgetDescription = L"The car from above with its damaged body, suspension and wheels labeled, and aero damage in %";
+    ws.options.clear();
+    ws.hover = {WidgetsControl::WidgetStyle, 3};
+    ws.widgetStyle = 2;
+    widgetThemes("damage");
+    saveTextureBmp(device.get(), ctx.get(), widgetsPanel.drawPreview(ws), {WidgetsPanel::kWidth, WidgetsPanel::kHeight},
+                   outDir + L"\\widgets_page_theme.bmp");
+    ws.widgetThemes.clear();
 
     // Le Mans Ultimate's shortcut.
     ws.view = WidgetsView::Plugin;

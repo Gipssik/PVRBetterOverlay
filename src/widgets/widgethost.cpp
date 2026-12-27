@@ -262,7 +262,8 @@ void WidgetHost::update(const Frame& f) {
         // How big: the canvas can follow the options and the theme (a built-in widget's variants).
         const auto options = optionsFor(e, p);
         int cw = 0, ch = 0;
-        canvasSizeFor(e, options, preset.style, cw, ch);
+        const Style widgetStyle = preset.styleOf(p);
+        canvasSizeFor(e, options, widgetStyle, cw, ch);
         if (e.surface && (cw != e.width || ch != e.height)) {
             e.surface->shutdown();
             e.surface.reset();
@@ -308,7 +309,7 @@ void WidgetHost::update(const Frame& f) {
             e.haveFrame = true;
             e.newFrame = true;
         }
-        const int style = static_cast<int>(preset.style) * 2 + (preset.transparent ? 1 : 0);
+        const int style = static_cast<int>(widgetStyle) * 2 + (preset.transparent ? 1 : 0);
         const int overlay = f.arranging ? overlayState(i, p) : -1;
         bool redraw = !e.hasImage || std::fabs(opacity - e.drawnOpacity) > 0.001f || style != e.drawnStyle ||
                       options != e.drawnOptions || e.newFrame || overlay != e.drawnOverlay;
@@ -336,11 +337,11 @@ void WidgetHost::update(const Frame& f) {
     }
 }
 
-void WidgetHost::draw(Entry& e, const Placement&, const DrawContext& ctx, float opacity, bool arranging, int overlay) {
+void WidgetHost::draw(Entry& e, const Placement& p, const DrawContext& ctx, float opacity, bool arranging, int overlay) {
     Canvas cv(*e.surface);
     const Preset& preset = presetsOf(e.pluginId).preset;
     if (e.builtin) {
-        cv.begin(preset.style, preset.transparent, opacity);
+        cv.begin(preset.styleOf(p), preset.transparent, opacity);
         e.builtin->draw(cv, ctx);
         cv.dropOpacity();
         if (overlay >= 0) drawOverlay(cv, e, overlay);
@@ -370,7 +371,7 @@ void WidgetHost::draw(Entry& e, const Placement&, const DrawContext& ctx, float 
         return;
     }
     // Nothing from the plugin yet: a placeholder while arranging, so it can still be placed.
-    cv.begin(preset.style, preset.transparent, arranging ? opacity : 0.0f);
+    cv.begin(preset.styleOf(p), preset.transparent, arranging ? opacity : 0.0f);
     const float w = cv.width(), h = cv.height();
     cv.plate({0, 0, w, h});
     const float size = std::clamp(h * 0.16f, 16.0f, 40.0f);
@@ -679,6 +680,11 @@ void WidgetHost::setOption(size_t i, size_t option, int choice) {
     changed(e.pluginId);
 }
 
+void WidgetHost::setWidgetStyle(size_t i, std::optional<Style> style) {
+    placementRef(*m_entries[i]).style = style;
+    changed(m_entries[i]->pluginId);
+}
+
 void WidgetHost::resetPlacement(size_t i) {
     Placement& p = placementRef(*m_entries[i]);
     p.placed = false;
@@ -969,8 +975,9 @@ Thumbnail WidgetHost::widgetThumbnail(size_t i) const {
     const auto options = optionsFor(e, placement(i));
     Thumbnail t;
     t.key = "w:" + e.key;
-    canvasSizeFor(e, options, p.style, t.width, t.height);
-    uint64_t h = mixHash(static_cast<uint64_t>(p.style), p.transparent ? 1 : 0);
+    const Style style = p.styleOf(placement(i));
+    canvasSizeFor(e, options, style, t.width, t.height);
+    uint64_t h = mixHash(static_cast<uint64_t>(style), p.transparent ? 1 : 0);
     for (const int o : options) h = mixHash(h, static_cast<uint64_t>(o));
     // An external plugin's latest frame, now and then.
     if (!e.builtin) h = mixHash(h, e.haveFrame ? 1 + static_cast<uint64_t>(m_now / 2) : 0);
@@ -979,9 +986,16 @@ Thumbnail WidgetHost::widgetThumbnail(size_t i) const {
 }
 
 Thumbnail WidgetHost::themeThumbnail(const std::string& pluginId, Style style, bool transparent) const {
-    Thumbnail t;
     const int i = sampleEntry(pluginId);
-    if (i < 0) return t;
+    return i < 0 ? Thumbnail{} : themedThumbnail(static_cast<size_t>(i), style, transparent);
+}
+
+Thumbnail WidgetHost::widgetThemeThumbnail(size_t i, Style style) const {
+    return themedThumbnail(i, style, preset(m_entries[i]->pluginId).transparent);
+}
+
+Thumbnail WidgetHost::themedThumbnail(size_t i, Style style, bool transparent) const {
+    Thumbnail t;
     const Entry& e = *m_entries[i];
     const auto options = optionsFor(e, placement(i));
     t.key = "t:" + std::to_string(static_cast<int>(style)) + (transparent ? ":1:" : ":0:") + e.key;
@@ -1010,7 +1024,7 @@ void WidgetHost::paintThumbnail(const std::string& key, Canvas& cv) {
     if (i < 0) return;
     Entry& e = *m_entries[i];
     if (!themed) {
-        style = preset(e.pluginId).style;
+        style = preset(e.pluginId).styleOf(placement(i));
         transparent = preset(e.pluginId).transparent;
     }
     const auto options = optionsFor(e, placement(i));

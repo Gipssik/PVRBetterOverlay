@@ -3,6 +3,7 @@
 #include <cstring>
 #include <memory>
 
+#include "sim/damage.h"
 #include "sim/lmuconvert.h"
 #include "sim/simcalc.h"
 #include "sim/simdemo.h"
@@ -300,6 +301,47 @@ static void deltaSession() {
     CHECK(t.bestLapTime() == 0 && t.best().empty());
 }
 
+static void damage() {
+    sim::Player p;
+    // Nothing known about aero and suspension, nothing else broken.
+    CHECK(!sim::damageKnown(p));
+    CHECK(sim::damageItems(p).empty());
+    p.aeroDamage = 0;
+    p.suspensionDamage = {0, 0, 0, 0.004f};  // reads 0%
+    CHECK(sim::damageKnown(p));
+    CHECK(sim::damageItems(p).empty());
+
+    // A bent front right says so, and which turns it hurts in.
+    p.suspensionDamage[1] = 0.45f;
+    auto items = sim::damageItems(p);
+    CHECK(items.size() == 1);
+    CHECK(items[0].kind == sim::DamageKind::Suspension && items[0].where == 1);
+    CHECK(items[0].name == L"FR 45%");
+    CHECK(items[0].tip == L"Pulls aside, less grip in lefts");
+
+    // One dented corner is named; more of the front is one item at the worst part.
+    p = {};
+    p.dents[7] = 1;  // front right
+    items = sim::damageItems(p);
+    CHECK(items.size() == 1 && items[0].where == sim::kFrontRight && items[0].name == L"FRONT RIGHT");
+    p.dents[1] = 2;  // front left
+    items = sim::damageItems(p);
+    CHECK(items.size() == 1 && items[0].where == sim::kFrontLeft && items[0].name == L"FRONT");
+    p.dents[0] = 2;  // the middle, as bad
+    CHECK(sim::damageItems(p)[0].where == sim::kFront);
+    CHECK(near(sim::bodyDamage(p), 5 / 16.0));
+
+    // A lost wheel is all there is to say about its corner.
+    p = {};
+    p.wheels[2].detached = p.wheels[2].flat = true;
+    p.suspensionDamage[2] = 1;
+    p.partDetached = true;
+    items = sim::damageItems(p);
+    CHECK(items.size() == 2);
+    CHECK(items[0].kind == sim::DamageKind::WheelOff && items[0].name == L"RL");
+    CHECK(items[1].kind == sim::DamageKind::WingOff);
+}
+
 int main() {
     strings();
     formatting();
@@ -312,6 +354,7 @@ int main() {
     usage();
     timedRace();
     deltaSession();
+    damage();
     if (g_failures) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;
