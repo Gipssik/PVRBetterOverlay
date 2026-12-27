@@ -94,6 +94,8 @@ like the original, draws it over games and sends the home button to it.
 | ![Settings sheet, Display tab](docs/screenshots/settings.jpg) | ![Theater mode: one large screen, dimmed scenery](docs/screenshots/theater.jpg) |
 | **Sim racing widgets in Le Mans Ultimate: radar, lap times, fuel, tyres, damage** | **Relative and standings by the A-pillar** |
 | ![Le Mans Ultimate cockpit with the radar over the track and lap times, fuel / energy, tyres and damage widgets by the dashboard](docs/screenshots/racing.jpg) | ![Le Mans Ultimate cockpit with the relative widget above the A-pillar](docs/screenshots/racing-relative.jpg) |
+| **The damage widget in each theme** | **A widget with its own theme** |
+| ![The damage widget in the Standard, Detailed, Large and Minimal themes after a crash: damaged body parts, suspension, a puncture and the lost rear wing](docs/screenshots/damage-widget.jpg) | ![The Damage widget's page: As global or one of the four themes, each pictured with the widget](docs/screenshots/widget-theme.jpg) |
 | **OBS's undocked chat beside the screens, added from the Windows sheet** | **A window's settings: over games, where it stays, opacity** |
 | ![OBS's chat window in VR to the left of the screens, with its bar and corner handles, and the Windows sheet's Add a window tab](docs/screenshots/windows.jpg) | ![A window's page in the Windows sheet: over games, in place or with your head, opacity, reset position, show on desktop, remove](docs/screenshots/window-settings.jpg) |
 | **System widgets arranged from the System plugin's page** | **A widget's settings** |
