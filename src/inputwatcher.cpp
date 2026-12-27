@@ -123,7 +123,7 @@ struct WatcherThread {
         UINT size = sizeof raw;
         if (GetRawInputData(handle, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) == static_cast<UINT>(-1)) return;
         if (raw.header.dwType != RIM_TYPEKEYBOARD) return;
-        if (raw.header.hDevice == nullptr) return;  // typed by software (our own virtual keyboard among others)
+        if (raw.data.keyboard.ExtraInformation == 0x5056424F) return;  // ignore keypresses from the virtual keyboard
         const RAWKEYBOARD& kb = raw.data.keyboard;
         const USHORT vk = kb.VKey;
         if (vk == 0 || vk >= 0xFF) return;  // fake keys some sequences (Pause, Num Lock) come with
